@@ -238,7 +238,7 @@ export class DomainService {
       const e = err as { code?: string; message?: string };
       if (e.code === "23503") {
         throw new Error(
-          "Cannot delete domain: active mailboxes or email aliases are attached to it. Remove them first."
+          "Cannot delete domain: active mailboxes, email aliases, or distribution groups are attached to it. Remove them first."
         );
       }
       throw err;

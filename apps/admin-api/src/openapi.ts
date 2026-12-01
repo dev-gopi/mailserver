@@ -17,6 +17,7 @@ export const openapi = {
     "/auth/login": { post: { summary: "Administrator authentication" } },
     "/auth/mailbox/change-password": { post: { summary: "Self-service mailbox password change for email users" } },
     "/auth/me": { get: { security: [{ bearerAuth: [] }], summary: "Get current administrator profile" } },
+    "/auth/profile/avatar": { patch: { security: [{ bearerAuth: [] }], summary: "Update the current administrator profile photo" } },
     "/auth/change-password": { post: { security: [{ bearerAuth: [] }], summary: "Rotate administrator password" } },
     "/auth/logout": { post: { security: [{ bearerAuth: [] }], summary: "Revoke current session" } },
     "/auth/sessions": { get: { security: [{ bearerAuth: [] }], summary: "List this administrator's active sessions" } },
@@ -53,6 +54,12 @@ export const openapi = {
     "/api/mailboxes/{id}/test-auth": {
       post: { security: [{ bearerAuth: [] }], summary: "Test mailbox credentials against Dovecot BLF-CRYPT for IMAP and SMTP login" }
     },
+    "/api/mailboxes/notify-default-password": {
+      post: { security: [{ bearerAuth: [] }], summary: "Send password change reminder emails to active mailboxes still using their initial/default password" }
+    },
+    "/api/mailboxes/{id}/notify-default-password": {
+      post: { security: [{ bearerAuth: [] }], summary: "Send a password change reminder email to a mailbox still using its initial/default password" }
+    },
 
     "/api/aliases": {
       get: { security: [{ bearerAuth: [] }], summary: "List email aliases; optional limit (1-100) and offset return a paginated response" },
@@ -62,6 +69,15 @@ export const openapi = {
       patch: { security: [{ bearerAuth: [] }], summary: "Toggle alias active status" },
       delete: { security: [{ bearerAuth: [] }], summary: "Delete alias" }
     },
+    "/api/groups": {
+      get: { security: [{ bearerAuth: [] }], summary: "List distribution groups with members" },
+      post: { security: [{ bearerAuth: [] }], summary: "Create a distribution group and assign members" }
+    },
+    "/api/groups/{id}": {
+      get: { security: [{ bearerAuth: [] }], summary: "Get distribution group details and members" },
+      patch: { security: [{ bearerAuth: [] }], summary: "Update group metadata, active status, or member list" },
+      delete: { security: [{ bearerAuth: [] }], summary: "Delete distribution group" }
+    },
 
     "/api/audit-log": { get: { security: [{ bearerAuth: [] }], summary: "Read administrator audit history" } },
     "/api/events": { get: { security: [{ bearerAuth: [] }], summary: "Search and paginate the durable system event timeline" } },
@@ -69,6 +85,12 @@ export const openapi = {
     "/api/events/export": { get: { security: [{ bearerAuth: [] }], summary: "Export filtered event history as spreadsheet-safe CSV" } },
     "/api/events/notifications": { get: { security: [{ bearerAuth: [] }], summary: "List administrator event notifications" } },
     "/api/quarantine/{queueId}/preview": { get: { security: [{ bearerAuth: [] }], summary: "Read a bounded text-only preview of an administrator-visible held message; attachment bytes are not returned" } },
+    "/api/quarantine/{queueId}/warn-sender": { post: { security: [{ bearerAuth: [] }], summary: "Send a security warning email to the sender of a quarantined message" } },
+    "/api/quarantine/{queueId}/awareness-recipient": { post: { security: [{ bearerAuth: [] }], summary: "Send a security awareness email to the recipient(s) of a quarantined message" } },
+    "/api/quarantine/bulk/rescan-release": { post: { security: [{ bearerAuth: [] }], summary: "Bulk rescan and release selected quarantined messages" } },
+    "/api/quarantine/bulk/delete": { post: { security: [{ bearerAuth: [] }], summary: "Bulk delete selected quarantined messages (owner only)" } },
+    "/api/quarantine/bulk/warn-sender": { post: { security: [{ bearerAuth: [] }], summary: "Send security warning emails to senders of selected quarantined messages" } },
+    "/api/quarantine/bulk/awareness-recipient": { post: { security: [{ bearerAuth: [] }], summary: "Send security awareness emails to recipients of selected quarantined messages" } },
     "/api/events/outbox": { get: { security: [{ bearerAuth: [] }], summary: "Inspect pending and dead-lettered event outbox entries" } },
     "/api/events/outbox/{id}/retry": { post: { security: [{ bearerAuth: [] }], summary: "Requeue a dead-lettered event outbox entry (owner only)" } },
     "/api/events/alert-rules": { get: { security: [{ bearerAuth: [] }], summary: "List event notification rules" }, post: { security: [{ bearerAuth: [] }], summary: "Create an event notification rule (owner only)" } },

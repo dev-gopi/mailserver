@@ -221,6 +221,14 @@ export class AuthController {
       return res.status(500).json({ error: err.message || "Failed to load profile" });
     }
   }
+
+  async updateAvatar(req: Request, res: Response) {
+    try {
+      return res.json(await authService.updateAvatar(req, req.body.avatarData));
+    } catch (err: any) {
+      return res.status(400).json({ error: err.message || "Failed to update profile photo" });
+    }
+  }
 }
 
 export const authController = new AuthController();

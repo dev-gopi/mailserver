@@ -10,6 +10,7 @@ const state = {
   domains: [],
   mailboxes: [],
   aliases: [],
+  groups: [],
   clientConfig: null,
   auditLogs: [],
   events: [],
@@ -27,15 +28,18 @@ const state = {
   mailboxStatusFilter: "",
   domainStatusFilter: "",
   aliasStatusFilter: "",
+  groupStatusFilter: "",
   pagination: {
     mailboxes: { limit: 25, offset: 0 },
     domains: { limit: 25, offset: 0 },
-    aliases: { limit: 25, offset: 0 }
+    aliases: { limit: 25, offset: 0 },
+    groups: { limit: 25, offset: 0 }
   },
   sort: {
     mailboxes: { column: "created", order: "desc" },
     domains: { column: "name", order: "asc" },
-    aliases: { column: "source", order: "asc" }
+    aliases: { column: "source", order: "asc" },
+    groups: { column: "address", order: "asc" }
   },
   backups: [],
   backupMetrics: {},
@@ -47,7 +51,10 @@ const state = {
   administrators: [],
   securityPolicies: null,
   securityPolicyHistory: [],
-  quarantinePagination: { offset: 0, limit: 50, totalCount: 0 }
+  quarantinePagination: { offset: 0, limit: 50, totalCount: 0 },
+  quarantineSelectedIds: new Set(),
+  quarantineVisibleIds: [],
+  activeQuarantinePreviewQueueId: null
 };
 
 let realtimeSocket = null;
@@ -567,6 +574,20 @@ async function loadAliases() {
   }
 }
 
+async function loadGroups() {
+  try {
+    const [groupsData] = await Promise.all([
+      request("/api/groups"),
+      state.mailboxes.length === 0 ? loadMailboxes() : Promise.resolve()
+    ]);
+    state.groups = Array.isArray(groupsData) ? groupsData : [];
+    if ($("badge-nav-groups")) $("badge-nav-groups").textContent = state.groups.length;
+    renderGroups();
+  } catch (err) {
+    console.error("Failed to load groups", err);
+  }
+}
+
 async function loadOverview() {
   try {
     const [dashboard, clientConfig, restartStatus] = await Promise.all([
@@ -659,6 +680,9 @@ function switchTab(tabId) {
   if (tabId === "aliases") {
     loadAliases();
   }
+  if (tabId === "groups") {
+    loadGroups();
+  }
   if (tabId === "services") {
     pollFastMetrics();
   }
@@ -693,6 +717,15 @@ function updateUserInfo() {
   $("user-display-role").textContent = user.role || "admin";
   const initials = (user.username || "AD").slice(0, 2).toUpperCase();
   $("user-avatar-initials").textContent = initials;
+  $("profile-photo-preview-initials") && ($("profile-photo-preview-initials").textContent = initials);
+  const avatarData = typeof user.avatarData === "string" ? user.avatarData : "";
+  [$("user-avatar-image"), $("profile-photo-preview-image")].forEach((image) => {
+    if (!image) return;
+    image.src = avatarData;
+    image.classList.toggle("hidden", !avatarData);
+  });
+  $("user-avatar-initials")?.classList.toggle("hidden", Boolean(avatarData));
+  $("profile-photo-preview-initials")?.classList.toggle("hidden", Boolean(avatarData));
   const adminNav = $("nav-administrators");
   if (adminNav) adminNav.classList.toggle("hidden", user.role !== "owner");
   const quarantineNav = $("nav-quarantine");
@@ -706,6 +739,54 @@ function updateUserInfo() {
   const ownerControls = ["event-alert-rule-owner-controls", "event-retention-owner-controls"];
   ownerControls.forEach((id) => $(id)?.classList.toggle("hidden", user.role !== "owner"));
 }
+
+function openProfilePhotoPicker() {
+  $("profile-photo-input")?.click();
+}
+
+async function prepareProfilePhoto(file) {
+  if (!file || !["image/png", "image/jpeg", "image/webp"].includes(file.type)) {
+    throw new Error("Choose a PNG, JPEG, or WebP image.");
+  }
+  if (file.size > 5 * 1024 * 1024) throw new Error("Choose an image smaller than 5 MB.");
+
+  const sourceUrl = URL.createObjectURL(file);
+  try {
+    const source = new Image();
+    source.src = sourceUrl;
+    await new Promise((resolve, reject) => { source.onload = resolve; source.onerror = () => reject(new Error("This image could not be read.")); });
+    const side = Math.min(192, source.naturalWidth, source.naturalHeight);
+    if (!side) throw new Error("This image could not be read.");
+    const canvas = document.createElement("canvas");
+    canvas.width = side;
+    canvas.height = side;
+    const context = canvas.getContext("2d");
+    context.drawImage(source, (side - source.naturalWidth * side / Math.min(source.naturalWidth, source.naturalHeight)) / 2, (side - source.naturalHeight * side / Math.min(source.naturalWidth, source.naturalHeight)) / 2, source.naturalWidth * side / Math.min(source.naturalWidth, source.naturalHeight), source.naturalHeight * side / Math.min(source.naturalWidth, source.naturalHeight));
+    for (const quality of [0.82, 0.7, 0.58]) {
+      const data = canvas.toDataURL("image/jpeg", quality);
+      if (data.length <= 24 * 1024) return data;
+    }
+    throw new Error("This image is too detailed to save. Try a different photo.");
+  } finally {
+    URL.revokeObjectURL(sourceUrl);
+  }
+}
+
+$("profile-photo-input")?.addEventListener("change", async (event) => {
+  const input = event.currentTarget;
+  const file = input.files?.[0];
+  input.value = "";
+  if (!file) return;
+  try {
+    const avatarData = await prepareProfilePhoto(file);
+    const response = await request("/auth/profile/avatar", { method: "PATCH", body: JSON.stringify({ avatarData }) });
+    state.adminUser = { ...state.adminUser, ...response.admin };
+    updateUserInfo();
+    showToast("Profile Photo Updated", "Your new profile photo has been saved.", "success");
+  } catch (err) {
+    showToast("Profile Photo Not Updated", err.message, "error");
+  }
+});
 
 // Modal Handlers
 function openModal(id) {
@@ -873,12 +954,13 @@ function escapeHtml(str) {
 // Master Refresh
 async function refreshAllData() {
   try {
-    const [dashboard, company, domains, mailboxes, aliases, clientConfig, backupData, mailAnalytics, dnsSettings, restartStatus] = await Promise.all([
+    const [dashboard, company, domains, mailboxes, aliases, groups, clientConfig, backupData, mailAnalytics, dnsSettings, restartStatus] = await Promise.all([
       request("/api/dashboard"),
       request("/api/company"),
       request("/api/domains"),
       request("/api/mailboxes"),  // Uses virtual_users view (Dovecot-compatible)
       request("/api/aliases"),    // Admin view — includes inactive aliases
+      request("/api/groups").catch(() => []),
       request("/api/mailboxes/client-config"),
       request("/api/backups").catch(() => null),
       request(`/api/analytics/mail?days=${Number($("mail-analytics-period")?.value || 30)}`).catch(() => null),
@@ -892,6 +974,8 @@ async function refreshAllData() {
     state.domains = domains;
     state.mailboxes = mailboxes;
     state.aliases = aliases;
+    state.groups = Array.isArray(groups) ? groups : [];
+    if ($("badge-nav-groups")) $("badge-nav-groups").textContent = state.groups.length;
     state.clientConfig = clientConfig;
     state.dnsSettings = dnsSettings;
     state.serviceRestartEnabled = restartStatus.enabled === true;
@@ -909,6 +993,7 @@ async function refreshAllData() {
     renderMailboxes();
     renderDomains();
     renderAliases();
+    renderGroups();
     renderBackupsView();
     renderCompanyForm();
     renderMailDnsSettingsForm();
@@ -1165,6 +1250,7 @@ function setMailboxFilterStatus(status) {
   $("pill-mb-all")?.classList.toggle("active", status === "");
   $("pill-mb-active")?.classList.toggle("active", status === "active");
   $("pill-mb-suspended")?.classList.toggle("active", status === "suspended");
+  $("pill-mb-initial")?.classList.toggle("active", status === "initial-password");
   filterMailboxes();
 }
 
@@ -1208,9 +1294,18 @@ function renderMailboxes() {
   // Update status filter pill counts
   const activeCount = state.mailboxes.filter((m) => m.active).length;
   const suspendedCount = state.mailboxes.filter((m) => !m.active).length;
+  const initialPasswordCount = state.mailboxes.filter((m) => !m.password_changed_at).length;
+  const notifyEligibleCount = state.mailboxes.filter((m) => m.active && !m.password_changed_at).length;
   if ($("count-mb-all")) $("count-mb-all").textContent = state.mailboxes.length;
   if ($("count-mb-active")) $("count-mb-active").textContent = activeCount;
   if ($("count-mb-suspended")) $("count-mb-suspended").textContent = suspendedCount;
+  if ($("count-mb-initial")) $("count-mb-initial").textContent = initialPasswordCount;
+  if ($("count-mb-notify-btn")) $("count-mb-notify-btn").textContent = notifyEligibleCount;
+  const notifyAllBtn = $("btn-notify-all-default-pw");
+  if (notifyAllBtn) {
+    const canNotify = notifyEligibleCount > 0 && state.adminUser?.role !== "viewer";
+    notifyAllBtn.classList.toggle("hidden", !canNotify);
+  }
   if ($("mailboxes-header-counts")) $("mailboxes-header-counts").textContent = `${activeCount} Active • ${suspendedCount} Suspended`;
 
   const filtered = state.mailboxes.filter((m) => {
@@ -1222,6 +1317,7 @@ function renderMailboxes() {
     if (domainFilter && m.domain_name !== domainFilter) return false;
     if (statusFilter === "active" && !m.active) return false;
     if (statusFilter === "suspended" && m.active) return false;
+    if (statusFilter === "initial-password" && m.password_changed_at) return false;
     return true;
   });
 
@@ -1314,6 +1410,10 @@ function renderMailboxes() {
         <td>${formatDate(m.created_at)}</td>
         <td class="text-right">
           <div class="table-actions">
+            ${!m.password_changed_at && m.active && state.adminUser?.role !== "viewer" ? `
+            <button class="btn-action-icon warning" title="Send Password Change Reminder Email" onclick="openNotifyDefaultPasswordModal('${m.id}', '${escapeHtml(m.address)}')">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"/><polyline points="22,6 12,13 2,6"/></svg>
+            </button>` : ""}
             <button class="btn-action-icon" title="Copy User Password Change Link" onclick="copyPasswordChangeLink('${m.address}', this)">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
             </button>
@@ -1396,6 +1496,13 @@ async function populateDomainSelectors() {
       : virtualDomains.map((d) => '<option value="' + d.name + '">' + d.name + '</option>').join('');
   }
 
+  const groupSelect = $('group-domain-select');
+  if (groupSelect) {
+    groupSelect.innerHTML = virtualDomains.length === 0
+      ? '<option value="">No verified domains</option>'
+      : virtualDomains.map((d) => '<option value="' + d.name + '">' + d.name + '</option>').join('');
+  }
+
   if (mbFilter) {
     const currentVal = mbFilter.value;
     const allDomainNames = state.domains.map((d) => d.name);
@@ -1409,6 +1516,15 @@ async function populateDomainSelectors() {
     const currentVal = aliasFilter.value;
     const allDomainNames = state.domains.map((d) => d.name);
     aliasFilter.innerHTML = '<option value="">All Domains</option>' + allDomainNames.map(
+      (name) => '<option value="' + name + '"' + (name === currentVal ? ' selected' : '') + '>' + name + '</option>'
+    ).join('');
+  }
+
+  const groupFilter = $('group-domain-filter');
+  if (groupFilter) {
+    const currentVal = groupFilter.value;
+    const allDomainNames = state.domains.map((d) => d.name);
+    groupFilter.innerHTML = '<option value="">All Domains</option>' + allDomainNames.map(
       (name) => '<option value="' + name + '"' + (name === currentVal ? ' selected' : '') + '>' + name + '</option>'
     ).join('');
   }
@@ -2102,14 +2218,16 @@ async function handleCreateAliasSubmit(event) {
   const source = `${prefix}@${domain}`;
 
   try {
-    await request("/api/aliases", {
+    const created = await request("/api/aliases", {
       method: "POST",
       body: JSON.stringify({ source, destination })
     });
 
     closeModal("modal-create-alias");
     event.target.reset();
-    showToast("Alias Created", `Messages to ${source} will forward to ${destination}.`, "success");
+    const sentCount = created?.notifications?.sent ?? 0;
+    const notifyNote = sentCount > 0 ? ` Notification email sent to ${sentCount} address(es).` : "";
+    showToast("Alias Created", `Messages to ${source} will forward to ${destination}.${notifyNote}`, "success");
     await refreshAllData();
   } catch (err) {
     showToast("Create Alias Failed", err.message, "error");
@@ -2140,6 +2258,325 @@ async function deleteAlias(id, source) {
     showToast("Deletion Failed", err.message, "error");
   }
 }
+
+// 4b. Distribution Groups
+function setGroupFilterStatus(status) {
+  state.groupStatusFilter = status;
+  $("pill-group-all")?.classList.toggle("active", status === "");
+  $("pill-group-active")?.classList.toggle("active", status === "active");
+  $("pill-group-disabled")?.classList.toggle("active", status === "disabled");
+  filterGroups();
+}
+window.setGroupFilterStatus = setGroupFilterStatus;
+
+function filterGroups() {
+  resetTablePagination("groups");
+  renderGroups();
+}
+window.filterGroups = filterGroups;
+
+function renderGroups() {
+  const tbody = $("groups-tbody");
+  const empty = $("groups-empty");
+  if (!tbody || !empty) return;
+
+  const query = ($("group-search")?.value || "").toLowerCase().trim();
+  const domainFilter = $("group-domain-filter")?.value || "";
+  const statusFilter = state.groupStatusFilter || "";
+
+  const activeCount = state.groups.filter((g) => g.active).length;
+  const disabledCount = state.groups.filter((g) => !g.active).length;
+  if ($("count-group-all")) $("count-group-all").textContent = state.groups.length;
+  if ($("count-group-active")) $("count-group-active").textContent = activeCount;
+  if ($("count-group-disabled")) $("count-group-disabled").textContent = disabledCount;
+  if ($("groups-header-counts")) $("groups-header-counts").textContent = `${activeCount} Active • ${disabledCount} Disabled`;
+
+  const filtered = state.groups.filter((g) => {
+    if (query) {
+      const matchAddr = (g.address || "").toLowerCase().includes(query);
+      const matchName = (g.name || "").toLowerCase().includes(query);
+      const matchMember = (g.members || []).some((m) => (m.member_address || "").toLowerCase().includes(query));
+      if (!matchAddr && !matchName && !matchMember) return false;
+    }
+    if (domainFilter && g.domain_name !== domainFilter) return false;
+    if (statusFilter === "active" && !g.active) return false;
+    if (statusFilter === "disabled" && g.active) return false;
+    return true;
+  });
+
+  if (filtered.length === 0) {
+    tbody.innerHTML = "";
+    empty.classList.remove("hidden");
+    renderTablePagination("groups", 0);
+    return;
+  }
+
+  empty.classList.add("hidden");
+
+  const sort = state.sort?.groups || { column: "address", order: "asc" };
+  filtered.sort((a, b) => {
+    let valA, valB;
+    if (sort.column === "domain") {
+      valA = (a.domain_name || "").toLowerCase();
+      valB = (b.domain_name || "").toLowerCase();
+    } else if (sort.column === "status") {
+      valA = a.active ? 1 : 0;
+      valB = b.active ? 1 : 0;
+    } else if (sort.column === "created") {
+      valA = new Date(a.created_at || 0).getTime();
+      valB = new Date(b.created_at || 0).getTime();
+    } else {
+      valA = (a.address || "").toLowerCase();
+      valB = (b.address || "").toLowerCase();
+    }
+    if (valA < valB) return sort.order === "asc" ? -1 : 1;
+    if (valA > valB) return sort.order === "asc" ? 1 : -1;
+    return 0;
+  });
+  updateSortIndicators("groups", sort);
+
+  const page = getTablePage("groups", filtered);
+  renderTablePagination("groups", filtered.length);
+
+  const isViewer = state.adminUser?.role === "viewer";
+  const isOwner = state.adminUser?.role === "owner";
+
+  tbody.innerHTML = page.items.map((g) => {
+    const members = Array.isArray(g.members) ? g.members : [];
+    const previewMembers = members.slice(0, 3).map((m) =>
+      `<span class="badge badge-secondary" style="font-size: 0.72rem; padding: 2px 6px;">${escapeHtml(m.member_address)}</span>`
+    ).join("");
+    const extraCount = members.length > 3
+      ? `<span class="badge badge-secondary" style="font-size: 0.72rem; padding: 2px 6px;">+${members.length - 3} more</span>`
+      : "";
+
+    return `
+      <tr class="${g.active ? "" : "row-suspended"}">
+        <td>
+          <div class="mailbox-cell">
+            <div class="mailbox-icon">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+            </div>
+            <div class="mailbox-details">
+              <div class="mailbox-address">
+                ${escapeHtml(g.address)}
+                <button class="btn-copy-sm" onclick="copyText('${escapeHtml(g.address)}', this)" title="Copy Group Email">Copy</button>
+              </div>
+              <div class="mailbox-name">${escapeHtml(g.name || "—")}${g.description ? ` · <span class="text-muted">${escapeHtml(g.description)}</span>` : ""}</div>
+            </div>
+          </div>
+        </td>
+        <td><span class="badge-domain">${escapeHtml(g.domain_name || g.address.split("@")[1] || "")}</span></td>
+        <td>
+          <div style="display: flex; flex-direction: column; gap: 4px;">
+            <span style="font-size: 0.8rem; font-weight: 600;">${members.length} member${members.length === 1 ? "" : "s"}</span>
+            <div style="display: flex; gap: 4px; flex-wrap: wrap;">${previewMembers}${extraCount}</div>
+          </div>
+        </td>
+        <td>
+          ${g.active
+            ? `<span class="badge badge-success"><span class="badge-status-dot online"></span>Active</span>`
+            : `<span class="badge badge-warning"><span class="badge-status-dot offline"></span>Disabled</span>`
+          }
+        </td>
+        <td>${formatDate(g.created_at)}</td>
+        <td class="text-right">
+          <div class="table-actions">
+            ${!isViewer ? `
+            <button class="btn-action-icon" title="Edit Group & Members" onclick="openGroupModal('${g.id}')">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
+            </button>
+            <button class="btn-action-icon ${g.active ? "danger" : "verify"}" title="${g.active ? "Disable Group" : "Enable Group"}" onclick="toggleGroupActive('${g.id}', ${!g.active})">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>
+            </button>` : ""}
+            ${isOwner ? `
+            <button class="btn-action-icon danger" title="Delete Group" onclick="deleteGroup('${g.id}', '${escapeHtml(g.address)}')">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+            </button>` : ""}
+          </div>
+        </td>
+      </tr>
+    `;
+  }).join("");
+}
+
+function updateGroupSelectedCount() {
+  const el = $("group-selected-count");
+  if (el) el.textContent = state.groupSelectedMembers ? state.groupSelectedMembers.size : 0;
+}
+
+function renderGroupMailboxChecklist() {
+  const container = $("group-mailbox-checklist");
+  if (!container) return;
+  const query = ($("group-member-search")?.value || "").toLowerCase().trim();
+  const mailboxes = (state.mailboxes || []).filter((m) => {
+    if (!query) return true;
+    return (m.address || "").toLowerCase().includes(query) || (m.display_name || "").toLowerCase().includes(query);
+  });
+
+  if (mailboxes.length === 0) {
+    container.innerHTML = `<div class="text-muted" style="padding: 10px; font-size: 0.85rem;">No matching organization mailboxes found.</div>`;
+    updateGroupSelectedCount();
+    return;
+  }
+
+  container.innerHTML = mailboxes.map((m) => {
+    const addr = m.address.toLowerCase();
+    const checked = state.groupSelectedMembers?.has(addr) ? "checked" : "";
+    return `
+      <label style="display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 6px; cursor: pointer; font-size: 0.86rem;">
+        <input type="checkbox" ${checked} onchange="toggleGroupMailboxSelection('${escapeHtml(addr)}', this.checked)">
+        <span style="font-weight: 500;">${escapeHtml(m.address)}</span>
+        ${m.display_name ? `<span class="text-muted">(${escapeHtml(m.display_name)})</span>` : ""}
+        ${!m.active ? `<span class="badge badge-warning" style="font-size: 0.68rem; padding: 1px 5px;">Suspended</span>` : ""}
+      </label>
+    `;
+  }).join("");
+  updateGroupSelectedCount();
+}
+window.renderGroupMailboxChecklist = renderGroupMailboxChecklist;
+
+function toggleGroupMailboxSelection(address, checked) {
+  if (!state.groupSelectedMembers) state.groupSelectedMembers = new Set();
+  if (checked) state.groupSelectedMembers.add(address.toLowerCase());
+  else state.groupSelectedMembers.delete(address.toLowerCase());
+  updateGroupSelectedCount();
+}
+window.toggleGroupMailboxSelection = toggleGroupMailboxSelection;
+
+function selectAllGroupMailboxes(selectAll) {
+  if (!state.groupSelectedMembers) state.groupSelectedMembers = new Set();
+  if (selectAll) {
+    for (const m of state.mailboxes || []) {
+      if (m.active && m.address) state.groupSelectedMembers.add(m.address.toLowerCase());
+    }
+  } else {
+    state.groupSelectedMembers.clear();
+  }
+  renderGroupMailboxChecklist();
+}
+window.selectAllGroupMailboxes = selectAllGroupMailboxes;
+
+async function openGroupModal(groupId) {
+  if (state.mailboxes.length === 0) {
+    await loadMailboxes().catch(() => null);
+  }
+  await populateDomainSelectors().catch(() => null);
+
+  state.editingGroupId = groupId || null;
+  state.groupSelectedMembers = new Set();
+
+  const titleEl = $("modal-group-title");
+  const createRow = $("group-address-create-row");
+  const readonlyRow = $("group-address-readonly-row");
+  const readonlyInput = $("group-address-readonly");
+  const localInput = $("group-local-part");
+  const nameInput = $("group-name-input");
+  const descInput = $("group-description-input");
+  const extraInput = $("group-extra-members");
+  const searchInput = $("group-member-search");
+
+  if (searchInput) searchInput.value = "";
+
+  if (groupId) {
+    const group = state.groups.find((g) => Number(g.id) === Number(groupId));
+    if (!group) return showToast("Not Found", "Group not found.", "error");
+    if (titleEl) titleEl.textContent = "Edit Distribution Group";
+    createRow?.classList.add("hidden");
+    readonlyRow?.classList.remove("hidden");
+    if (readonlyInput) readonlyInput.value = group.address;
+    if (nameInput) nameInput.value = group.name || "";
+    if (descInput) descInput.value = group.description || "";
+
+    const internalAddresses = new Set((state.mailboxes || []).map((m) => m.address.toLowerCase()));
+    const extraAddresses = [];
+    for (const member of group.members || []) {
+      const addr = member.member_address.toLowerCase();
+      if (internalAddresses.has(addr)) state.groupSelectedMembers.add(addr);
+      else extraAddresses.push(addr);
+    }
+    if (extraInput) extraInput.value = extraAddresses.join(", ");
+  } else {
+    if (titleEl) titleEl.textContent = "Create Distribution Group";
+    createRow?.classList.remove("hidden");
+    readonlyRow?.classList.add("hidden");
+    if (localInput) localInput.value = "";
+    if (nameInput) nameInput.value = "";
+    if (descInput) descInput.value = "";
+    if (extraInput) extraInput.value = "";
+  }
+
+  renderGroupMailboxChecklist();
+  openModal("modal-group");
+}
+window.openGroupModal = openGroupModal;
+
+async function submitGroupForm(e) {
+  e.preventDefault();
+  const btn = $("btn-submit-group");
+  const name = ($("group-name-input")?.value || "").trim() || null;
+  const description = ($("group-description-input")?.value || "").trim() || null;
+  const extraRaw = ($("group-extra-members")?.value || "").trim();
+  const extraMembers = extraRaw
+    ? extraRaw.split(/[\s,;]+/).map((s) => s.trim().toLowerCase()).filter(Boolean)
+    : [];
+  const members = Array.from(new Set([...(state.groupSelectedMembers || []), ...extraMembers]));
+
+  if (btn) btn.disabled = true;
+  try {
+    if (state.editingGroupId) {
+      await request(`/api/groups/${encodeURIComponent(state.editingGroupId)}`, {
+        method: "PATCH",
+        body: JSON.stringify({ name, description, members })
+      });
+      showToast("Group Updated", "Group details and members updated.", "success");
+    } else {
+      const local = ($("group-local-part")?.value || "").trim().toLowerCase();
+      const domain = ($("group-domain-select")?.value || "").trim();
+      if (!local) throw new Error("Group email prefix is required (e.g. all)");
+      if (!domain) throw new Error("Select a verified domain");
+      const address = local.includes("@") ? local : `${local}@${domain}`;
+      await request("/api/groups", {
+        method: "POST",
+        body: JSON.stringify({ address, name, description, members })
+      });
+      showToast("Group Created", `Distribution group ${address} created with ${members.length} member(s).`, "success");
+    }
+    closeModal("modal-group");
+    await loadGroups();
+  } catch (err) {
+    showToast("Save Group Failed", err.message, "error");
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+window.submitGroupForm = submitGroupForm;
+
+async function toggleGroupActive(id, active) {
+  try {
+    await request(`/api/groups/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ active })
+    });
+    showToast("Group Updated", `Distribution group ${active ? "enabled" : "disabled"}.`, "success");
+    await loadGroups();
+  } catch (err) {
+    showToast("Update Failed", err.message, "error");
+  }
+}
+window.toggleGroupActive = toggleGroupActive;
+
+async function deleteGroup(id, address) {
+  if (!confirm(`Delete distribution group "${address}"? Emails sent to this address will no longer be delivered to group members.`)) return;
+  try {
+    await request(`/api/groups/${id}`, { method: "DELETE" });
+    showToast("Group Deleted", `Removed ${address}.`, "info");
+    await loadGroups();
+  } catch (err) {
+    showToast("Deletion Failed", err.message, "error");
+  }
+}
+window.deleteGroup = deleteGroup;
 
 // 5. Event Management, Search, Notifications & Realtime WebSocket
 function buildEventQuery(includeCursor = false) {
@@ -2661,6 +3098,8 @@ async function pollMediumMetrics() {
       promises.push(loadDomains().catch(() => null));
     } else if (state.currentTab === "aliases") {
       promises.push(loadAliases().catch(() => null));
+    } else if (state.currentTab === "groups") {
+      promises.push(loadGroups().catch(() => null));
     } else if (state.currentTab === "events") {
       promises.push(loadEvents({ silent: true }).catch(() => null));
     } else if (state.currentTab === "backups") {
@@ -3326,7 +3765,7 @@ async function loadQuarantine(options = {}) {
   const tbody = $("quarantine-tbody");
   const pagination = state.quarantinePagination;
   if (tbody && !silent && (!tbody.children.length || tbody.querySelector(".text-muted"))) {
-    tbody.innerHTML = '<tr><td colspan="6" class="text-muted">Loading held messages...</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="7" class="text-muted">Loading held messages...</td></tr>';
   }
   try {
     const query = new URLSearchParams({
@@ -3349,9 +3788,17 @@ async function loadQuarantine(options = {}) {
     if ($("quarantine-count")) $("quarantine-count").textContent = `${totalCount} held`;
     if ($("badge-nav-quarantine")) $("badge-nav-quarantine").textContent = String(totalCount);
     renderQuarantinePagination(items.length);
+
+    state.quarantineVisibleIds = items.map((item) => String(item.queueId || "")).filter(Boolean);
+    const visibleSet = new Set(state.quarantineVisibleIds);
+    for (const id of Array.from(state.quarantineSelectedIds)) {
+      if (!visibleSet.has(id)) state.quarantineSelectedIds.delete(id);
+    }
+    renderQuarantineSelectionUi();
+
     if (!tbody) return;
     if (!items.length) {
-      tbody.innerHTML = '<tr><td colspan="6" class="text-muted">No messages are currently held in the Postfix quarantine queue.</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="7" class="text-muted">No messages are currently held in the Postfix quarantine queue.</td></tr>';
       return;
     }
     const owner = state.adminUser?.role === "owner";
@@ -3360,7 +3807,9 @@ async function loadQuarantine(options = {}) {
       const recipients = Array.isArray(item.recipients) ? item.recipients.join(", ") : "";
       const received = item.arrivalTime ? formatDate(item.arrivalTime) : "Unknown";
       const size = formatBytes(Number(item.sizeBytes || 0));
+      const checked = state.quarantineSelectedIds.has(queueId);
       return `<tr>
+        <td><input type="checkbox" class="quarantine-row-checkbox" data-queue-id="${escapeHtml(queueId)}" ${checked ? "checked" : ""} aria-label="Select quarantined message ${escapeHtml(queueId)}" onchange="toggleQuarantineSelection('${escapeHtml(queueId)}', this.checked)"></td>
         <td><code>${escapeHtml(queueId)}</code></td>
         <td>${escapeHtml(received)}</td>
         <td>${escapeHtml(item.sender || "(empty sender)")}</td>
@@ -3369,17 +3818,69 @@ async function loadQuarantine(options = {}) {
         <td class="table-actions">
           <button class="btn btn-secondary btn-xs" onclick="previewQuarantinedMessage('${escapeHtml(queueId)}')" title="Preview message safely">Preview</button>
           <button class="btn btn-primary btn-xs" onclick="rescanAndReleaseQuarantinedMessage('${escapeHtml(queueId)}')">Rescan &amp; Release</button>
+          <button class="btn btn-warning btn-xs" onclick="warnQuarantinedSender('${escapeHtml(queueId)}')" title="Send security warning email to sender">Warn Sender</button>
+          <button class="btn btn-secondary btn-xs" onclick="awarenessQuarantinedRecipient('${escapeHtml(queueId)}')" title="Send security awareness email to recipient">Awareness Mail</button>
           ${owner ? `<button class="btn btn-danger btn-xs" onclick="deleteQuarantinedMessage('${escapeHtml(queueId)}')">Delete</button>` : ""}
         </td>
       </tr>`;
     }).join("");
   } catch (err) {
     if (!silent) {
-      if (tbody) tbody.innerHTML = `<tr><td colspan="6" class="text-danger">${escapeHtml(err.message)}</td></tr>`;
+      if (tbody) tbody.innerHTML = `<tr><td colspan="7" class="text-danger">${escapeHtml(err.message)}</td></tr>`;
       showToast("Quarantine Load Failed", err.message, "error");
     }
   }
 }
+
+function renderQuarantineSelectionUi() {
+  const count = state.quarantineSelectedIds.size;
+  const bulkBar = $("quarantine-bulk-bar");
+  const selectedLabel = $("quarantine-selected-count");
+  const selectAll = $("quarantine-select-all");
+  const bulkDeleteBtn = $("quarantine-bulk-delete-btn");
+  const owner = state.adminUser?.role === "owner";
+
+  if (bulkBar) bulkBar.classList.toggle("hidden", count === 0);
+  if (selectedLabel) selectedLabel.textContent = `${count} selected`;
+  if (bulkDeleteBtn) bulkDeleteBtn.classList.toggle("hidden", !owner);
+
+  if (selectAll) {
+    const visibleCount = state.quarantineVisibleIds.length;
+    selectAll.disabled = visibleCount === 0;
+    selectAll.checked = visibleCount > 0 && state.quarantineVisibleIds.every((id) => state.quarantineSelectedIds.has(id));
+    selectAll.indeterminate = count > 0 && !selectAll.checked;
+  }
+}
+
+function toggleQuarantineSelection(queueId, selected) {
+  if (!queueId) return;
+  if (selected) state.quarantineSelectedIds.add(queueId);
+  else state.quarantineSelectedIds.delete(queueId);
+  renderQuarantineSelectionUi();
+}
+window.toggleQuarantineSelection = toggleQuarantineSelection;
+
+function toggleAllQuarantineSelection(checked) {
+  if (checked) {
+    state.quarantineVisibleIds.forEach((id) => state.quarantineSelectedIds.add(id));
+  } else {
+    state.quarantineSelectedIds.clear();
+  }
+  document.querySelectorAll(".quarantine-row-checkbox").forEach((cb) => {
+    cb.checked = checked;
+  });
+  renderQuarantineSelectionUi();
+}
+window.toggleAllQuarantineSelection = toggleAllQuarantineSelection;
+
+function clearQuarantineSelection() {
+  state.quarantineSelectedIds.clear();
+  document.querySelectorAll(".quarantine-row-checkbox").forEach((cb) => {
+    cb.checked = false;
+  });
+  renderQuarantineSelectionUi();
+}
+window.clearQuarantineSelection = clearQuarantineSelection;
 
 function renderQuarantinePagination(visibleCount = 0) {
   const pagination = state.quarantinePagination;
@@ -3408,6 +3909,7 @@ window.changeQuarantinePage = changeQuarantinePage;
 
 async function previewQuarantinedMessage(queueId) {
   if (!/^[A-Za-z0-9]{5,64}$/.test(queueId)) return showToast("Invalid Queue ID", "The queue ID format is not valid.", "error");
+  state.activeQuarantinePreviewQueueId = queueId;
   const fields = {
     "quarantine-preview-queue-id": queueId,
     "quarantine-preview-subject": "Loading message preview…",
@@ -3479,6 +3981,84 @@ async function deleteQuarantinedMessage(queueId) {
     showToast("Delete Failed", err.message, "error");
   }
 }
+
+async function warnQuarantinedSender(queueId) {
+  if (!/^[A-Za-z0-9]{5,64}$/.test(queueId)) return showToast("Invalid Queue ID", "The queue ID format is not valid.", "error");
+  if (!confirm(`Send a security warning email to the sender of quarantined message ${queueId}?`)) return;
+  try {
+    const result = await request(`/api/quarantine/${encodeURIComponent(queueId)}/warn-sender`, {
+      method: "POST",
+      body: JSON.stringify({})
+    });
+    showToast("Warning Mail Sent", `Security warning email queued for ${result.recipient}.`, "success");
+  } catch (err) {
+    showToast("Warning Mail Failed", err.message, "error");
+  }
+}
+window.warnQuarantinedSender = warnQuarantinedSender;
+
+async function awarenessQuarantinedRecipient(queueId) {
+  if (!/^[A-Za-z0-9]{5,64}$/.test(queueId)) return showToast("Invalid Queue ID", "The queue ID format is not valid.", "error");
+  if (!confirm(`Send a security awareness email to the recipient(s) of quarantined message ${queueId}?`)) return;
+  try {
+    const result = await request(`/api/quarantine/${encodeURIComponent(queueId)}/awareness-recipient`, {
+      method: "POST",
+      body: JSON.stringify({})
+    });
+    const recipients = Array.isArray(result.recipients) ? result.recipients.join(", ") : "recipient";
+    showToast("Awareness Mail Sent", `Security awareness email queued for ${recipients}.`, "success");
+  } catch (err) {
+    showToast("Awareness Mail Failed", err.message, "error");
+  }
+}
+window.awarenessQuarantinedRecipient = awarenessQuarantinedRecipient;
+
+async function warnQuarantinedSenderFromModal() {
+  if (!state.activeQuarantinePreviewQueueId) return;
+  await warnQuarantinedSender(state.activeQuarantinePreviewQueueId);
+}
+window.warnQuarantinedSenderFromModal = warnQuarantinedSenderFromModal;
+
+async function awarenessQuarantinedRecipientFromModal() {
+  if (!state.activeQuarantinePreviewQueueId) return;
+  await awarenessQuarantinedRecipient(state.activeQuarantinePreviewQueueId);
+}
+window.awarenessQuarantinedRecipientFromModal = awarenessQuarantinedRecipientFromModal;
+
+async function bulkQuarantineAction(action) {
+  const queueIds = Array.from(state.quarantineSelectedIds);
+  if (!queueIds.length) return showToast("No Messages Selected", "Select at least one quarantined message first.", "warning");
+  if (action === "delete" && state.adminUser?.role !== "owner") {
+    return showToast("Permission Denied", "Only the owner can permanently delete held mail.", "error");
+  }
+
+  const confirmMessages = {
+    "rescan-release": `Rescan and release ${queueIds.length} selected message(s)? Only clean messages will be released.`,
+    delete: `Permanently delete ${queueIds.length} selected held message(s)? This cannot be undone.`,
+    "warn-sender": `Send a security warning email to the sender of each of the ${queueIds.length} selected message(s)?`,
+    "awareness-recipient": `Send a security awareness email to the recipient(s) of each of the ${queueIds.length} selected message(s)?`
+  };
+  if (!confirm(confirmMessages[action] || `Run bulk action on ${queueIds.length} selected message(s)?`)) return;
+
+  try {
+    const result = await request(`/api/quarantine/bulk/${action}`, {
+      method: "POST",
+      body: JSON.stringify({ queueIds })
+    });
+    const succeeded = Number(result.succeeded || 0);
+    const failed = Number(result.failed || 0);
+    const firstFailure = Array.isArray(result.results) ? result.results.find((r) => r.status === "failed") : null;
+    const summary = failed > 0
+      ? `${succeeded} of ${result.total} succeeded, ${failed} failed.${firstFailure?.message ? ` First error: ${firstFailure.message}` : ""}`
+      : `${succeeded} of ${result.total} succeeded.`;
+    showToast("Bulk Quarantine Action Complete", summary, failed > 0 ? "warning" : "success", 7000);
+    clearQuarantineSelection();
+    await loadQuarantine();
+  } catch (err) {
+    showToast("Bulk Quarantine Action Failed", err.message, "error", 7000);
+  }
+}
+window.bulkQuarantineAction = bulkQuarantineAction;
 
 const SECURITY_LIST_LABELS = {
   allow_sender: "Allowed sender",
@@ -4519,6 +5099,74 @@ function copyPasswordChangeLink(address, btn) {
   });
 }
 
+function openNotifyDefaultPasswordModal(mailboxId, address) {
+  state.notifyDefaultPasswordTarget = mailboxId ? { id: mailboxId, address } : null;
+  const eligibleCount = state.mailboxes.filter((m) => m.active && !m.password_changed_at).length;
+
+  const titleEl = $("notify-default-pw-title");
+  const subtitleEl = $("notify-default-pw-subtitle");
+  const summaryEl = $("notify-default-pw-target-summary");
+  const messageEl = $("notify-default-pw-custom-message");
+
+  if (mailboxId && address) {
+    if (titleEl) titleEl.textContent = "Send Password Change Reminder";
+    if (subtitleEl) subtitleEl.textContent = `Notify ${address} to update their initial password`;
+    if (summaryEl) summaryEl.textContent = `Recipient: ${address}`;
+  } else {
+    if (titleEl) titleEl.textContent = "Notify All Initial-Password Users";
+    if (subtitleEl) subtitleEl.textContent = "Send password change reminders to all active mailboxes still using their default password";
+    if (summaryEl) summaryEl.textContent = `Recipients: ${eligibleCount} active mailbox(es) still using initial password`;
+  }
+
+  if (messageEl) messageEl.value = "";
+  openModal("modal-notify-default-password");
+}
+window.openNotifyDefaultPasswordModal = openNotifyDefaultPasswordModal;
+
+async function submitNotifyDefaultPassword(e) {
+  e.preventDefault();
+  const btn = $("btn-submit-notify-default-pw");
+  const customMessage = ($("notify-default-pw-custom-message")?.value || "").trim();
+  const changePasswordUrl = `${window.location.origin}/#mailbox-password`;
+  const target = state.notifyDefaultPasswordTarget;
+
+  if (btn) btn.disabled = true;
+  try {
+    const payload = {
+      changePasswordUrl,
+      ...(customMessage ? { customMessage } : {})
+    };
+    if (target?.id) {
+      const res = await request(`/api/mailboxes/${encodeURIComponent(target.id)}/notify-default-password`, {
+        method: "POST",
+        body: JSON.stringify(payload)
+      });
+      closeModal("modal-notify-default-password");
+      showToast("Reminder Sent", `Password change notification queued for ${res.recipient}.`, "success");
+    } else {
+      const res = await request("/api/mailboxes/notify-default-password", {
+        method: "POST",
+        body: JSON.stringify(payload)
+      });
+      closeModal("modal-notify-default-password");
+      const failed = Number(res.failed || 0);
+      const succeeded = Number(res.succeeded || 0);
+      if (res.total === 0) {
+        showToast("No Eligible Mailboxes", "All active mailboxes have already changed their initial password.", "info");
+      } else if (failed > 0) {
+        showToast("Bulk Notification Completed with Errors", `${succeeded} of ${res.total} sent, ${failed} failed.`, "warning", 7000);
+      } else {
+        showToast("Reminders Sent", `Password change notification queued for ${succeeded} mailbox(es).`, "success");
+      }
+    }
+  } catch (err) {
+    showToast("Notification Failed", err.message, "error");
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+window.submitNotifyDefaultPassword = submitNotifyDefaultPassword;
+
 // Passkey Authentication on Sign In
 async function handlePasskeyLogin() {
   if (!window.PublicKeyCredential) {
@@ -5261,6 +5909,7 @@ function focusSearch() {
   if (activeTab === "tab-mailboxes") input = $("mailbox-search");
   else if (activeTab === "tab-domains") input = $("domain-search");
   else if (activeTab === "tab-aliases") input = $("alias-search");
+  else if (activeTab === "tab-groups") input = $("group-search");
   else {
     switchTab("mailboxes");
     input = $("mailbox-search");

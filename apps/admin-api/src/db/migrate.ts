@@ -12,8 +12,49 @@ export async function runMigrations(): Promise<void> {
       ALTER TABLE admins ADD COLUMN IF NOT EXISTS passkeys JSONB NOT NULL DEFAULT '[]'::jsonb;
       ALTER TABLE admins ADD COLUMN IF NOT EXISTS reset_token_hash TEXT;
       ALTER TABLE admins ADD COLUMN IF NOT EXISTS reset_token_expires_at TIMESTAMPTZ;
+      ALTER TABLE admins ADD COLUMN IF NOT EXISTS avatar_data TEXT;
       ALTER TABLE admin_sessions ADD COLUMN IF NOT EXISTS csrf_token_hash CHAR(64);
       ALTER TABLE mailboxes ADD COLUMN IF NOT EXISTS password_changed_at TIMESTAMPTZ;
+
+      CREATE TABLE IF NOT EXISTS mail_groups (
+        id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+        domain_id BIGINT NOT NULL REFERENCES domains(id) ON DELETE RESTRICT,
+        address CITEXT NOT NULL UNIQUE,
+        name TEXT,
+        description TEXT,
+        active BOOLEAN NOT NULL DEFAULT TRUE,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+
+      CREATE TABLE IF NOT EXISTS mail_group_members (
+        id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+        group_id BIGINT NOT NULL REFERENCES mail_groups(id) ON DELETE CASCADE,
+        member_address CITEXT NOT NULL,
+        mailbox_id BIGINT REFERENCES mailboxes(id) ON DELETE CASCADE,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        UNIQUE (group_id, member_address)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_mail_groups_domain_id ON mail_groups (domain_id);
+      CREATE INDEX IF NOT EXISTS idx_mail_group_members_group_id ON mail_group_members (group_id);
+      CREATE INDEX IF NOT EXISTS idx_mail_group_members_mailbox_id ON mail_group_members (mailbox_id);
+
+      CREATE OR REPLACE VIEW virtual_aliases AS
+      SELECT a.id, a.domain_id, a.source, a.destination
+      FROM aliases a
+      JOIN domains d ON d.id = a.domain_id
+      WHERE a.active AND d.active AND d.verified_at IS NOT NULL
+      UNION ALL
+      SELECT NULL::bigint AS id, g.domain_id, g.address AS source, gm.member_address AS destination
+      FROM mail_groups g
+      JOIN mail_group_members gm ON gm.group_id = g.id
+      JOIN domains d ON d.id = g.domain_id
+      LEFT JOIN mailboxes m ON m.id = gm.mailbox_id
+      WHERE g.active
+        AND d.active
+        AND d.verified_at IS NOT NULL
+        AND (gm.mailbox_id IS NULL OR m.active);
 
       CREATE INDEX IF NOT EXISTS idx_admin_sessions_active_idle_admin
         ON admin_sessions (admin_id, last_seen_at DESC, created_at DESC)

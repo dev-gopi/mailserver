@@ -89,10 +89,34 @@ export interface VirtualUser {
  *   SELECT id, domain_id, source, destination FROM aliases WHERE active
  */
 export interface VirtualAlias {
-  id: number;
+  id: number | null;
   domain_id: number;
   source: string;
   destination: string;
+}
+
+export interface MailGroupMemberEntity {
+  id: number;
+  group_id: number;
+  member_address: string;
+  mailbox_id: number | null;
+  display_name?: string | null;
+  mailbox_active?: boolean | null;
+  created_at: string | Date;
+}
+
+export interface MailGroupEntity {
+  id: number;
+  domain_id: number;
+  domain_name?: string;
+  address: string;
+  name: string | null;
+  description: string | null;
+  active: boolean;
+  member_count?: number;
+  members?: MailGroupMemberEntity[];
+  created_at: string | Date;
+  updated_at: string | Date;
 }
 
 // ── Admin / Auth Entities ──────────────────────────────────────────────────────
@@ -164,6 +188,7 @@ export interface AdminEntity {
   passkeys?: PasskeyCredential[];
   reset_token_hash?: string | null;
   reset_token_expires_at?: string | Date | null;
+  avatar_data?: string | null;
   created_at: string | Date;
   updated_at: string | Date;
 }

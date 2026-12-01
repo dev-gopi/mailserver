@@ -10,11 +10,16 @@ import { auditService } from "./audit";
 import { taskQueue } from "../queue/task-queue";
 import { resolve4, resolveMx, resolveTxt, reverse } from "dns/promises";
 import { randomUUID } from "crypto";
-import net from "net";
 import http from "node:http";
 import { env } from "../config/env";
 import { securityPolicyService } from "./security-policy.service";
 import { parseQuarantineMessagePreview } from "../utils/quarantine-preview";
+import {
+  formatSmtpEmail,
+  isDeliverableEmail,
+  resolveSmtpNotificationContext,
+  sendSmtpEmail
+} from "../utils/smtp-mailer";
 
 export class SystemService {
   private readonly restartableServices: Record<string, string> = {
@@ -336,18 +341,9 @@ export class SystemService {
     const senderDomain = sender.split("@")[1] || settings.mail_domain;
 
     const messageId = `<diagnostic-${Date.now()}@${senderDomain}>`;
-    const message = [
-      `From: ${sender}`,
-      `To: ${input.recipient}`,
-      `Subject: ${input.subject.replace(/[\r\n]/g, " ")}`,
-      `Date: ${new Date().toUTCString()}`,
-      `Message-ID: ${messageId}`,
-      "",
-      input.body.replace(/\r?\n/g, "\r\n").replace(/^\./gm, ".."),
-      ""
-    ].join("\r\n");
+    const message = formatSmtpEmail(sender, input.recipient, input.subject, input.body, messageId);
 
-    const response = await this.sendSmtpDiagnostic(sender, input.recipient, message, settings.mail_hostname);
+    const response = await sendSmtpEmail(sender, input.recipient, message, settings.mail_hostname);
     const result = {
       success: true,
       message: `Diagnostic email accepted by Postfix for ${input.recipient}`,
@@ -363,72 +359,6 @@ export class SystemService {
     };
     await auditService.log(req, "system.test.smtp", "system", "postfix", result);
     return result;
-  }
-
-  private sendSmtpDiagnostic(sender: string, recipient: string, message: string, mailHostname: string): Promise<string> {
-    return new Promise((resolve, reject) => {
-      const socket = net.createConnection({
-        host: env.services.postfixHost,
-        port: env.services.postfixPort
-      });
-      let buffer = "";
-      let step = 0;
-      let dataSent = false;
-      let lastResponse = "";
-      const commands = [
-        `EHLO ${mailHostname}`,
-        `MAIL FROM:<${sender}>`,
-        `RCPT TO:<${recipient}>`,
-        "DATA"
-      ];
-
-      socket.setTimeout(10000);
-      const fail = (error: Error) => {
-        socket.destroy();
-        reject(error);
-      };
-      const sendNext = () => {
-        if (step < commands.length) {
-          socket.write(`${commands[step++]}\r\n`);
-        } else if (!dataSent) {
-          dataSent = true;
-          socket.write(`${message}\r\n.\r\n`);
-        } else {
-          socket.write("QUIT\r\n");
-          resolve(lastResponse);
-          socket.end();
-        }
-      };
-
-      socket.on("data", (chunk) => {
-        buffer += chunk.toString();
-        while (buffer.includes("\r\n")) {
-          const lineEnd = buffer.indexOf("\r\n");
-          const line = buffer.slice(0, lineEnd);
-          buffer = buffer.slice(lineEnd + 2);
-          lastResponse = line;
-          if (!line.trim()) continue;
-          const codeMatch = line.match(/^(\d{3})([ -]?)/);
-          if (!codeMatch) {
-            fail(new Error(`Postfix invalid SMTP response: ${line}`));
-            return;
-          }
-          const code = Number(codeMatch[1]);
-          const isContinuation = codeMatch[2] === "-";
-          if (code >= 400) {
-            fail(new Error(`Postfix rejected diagnostic email: ${line}`));
-            return;
-          }
-          if (code >= 200 && code < 400 && (!isContinuation || code === 220)) {
-            sendNext();
-          }
-        }
-      });
-      socket.on("connect", () => undefined);
-      socket.on("timeout", () => fail(new Error("Postfix SMTP diagnostic timed out")));
-      socket.on("error", (error) => reject(new Error(`Postfix SMTP diagnostic unavailable: ${error.message}`)));
-      socket.on("close", () => undefined);
-    });
   }
 
   async testSpam(req: Request, input: { content: string }) {
@@ -621,6 +551,166 @@ export class SystemService {
     const result = await systemRepository.deleteQuarantinedMessage(queueId);
     await auditService.log(req, "security.quarantine.delete", "email_quarantine", queueId, { result: result.trim() });
     return { success: true, queueId, result: result.trim() };
+  }
+
+  private async getQuarantineSubjectSafe(queueId: string): Promise<string | null> {
+    try {
+      const { message } = await systemRepository.getHeldMessageForRescan(queueId);
+      const preview = parseQuarantineMessagePreview(queueId, message);
+      return preview.subject && preview.subject !== "(No subject)" ? preview.subject : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async sendQuarantineWarningToSender(req: Request, queueId: string, customMessage?: string) {
+    const item = await systemRepository.findQuarantineMessage(queueId);
+    if (!item) {
+      const error = new Error("Quarantine item was not found or is no longer held") as Error & { statusCode?: number };
+      error.statusCode = 404;
+      throw error;
+    }
+    const targetSender = (item.sender || "").trim();
+    if (!isDeliverableEmail(targetSender)) {
+      const error = new Error("Quarantined message has no valid sender address to notify") as Error & { statusCode?: number };
+      error.statusCode = 422;
+      throw error;
+    }
+
+    const ctx = await resolveSmtpNotificationContext("security");
+    const originalSubject = await this.getQuarantineSubjectSafe(queueId);
+    const recipientsText = item.recipients.length ? item.recipients.join(", ") : "our mail domain";
+    const messageId = `<quarantine-warning-${queueId}-${Date.now()}@${ctx.domain}>`;
+    const subject = `Security Warning: Your email to ${recipientsText} was quarantined (Ref: ${queueId})`;
+    const bodyLines = [
+      "Hello,",
+      "",
+      "This is an automated security warning from the recipient organization's mail security gateway.",
+      "",
+      "A message sent from your address was intercepted and placed into security quarantine:",
+      `  - Quarantine Reference: ${queueId}`,
+      `  - Sender: ${targetSender}`,
+      `  - Intended Recipient(s): ${recipientsText}`,
+      ...(originalSubject ? [`  - Subject: ${originalSubject}`] : []),
+      ...(item.arrivalTime ? [`  - Received At: ${item.arrivalTime}`] : []),
+      "",
+      "Why you are receiving this warning:",
+      "The message triggered our spam, phishing, or malware security policies. If you did not send this message, your account or sending system may be compromised and you should review your credentials and outbound mail logs immediately.",
+      ...(customMessage?.trim() ? ["", "Additional administrator note:", customMessage.trim()] : []),
+      "",
+      "If you believe this message was quarantined in error, please contact the recipient organization's mail administrator and reference the Quarantine ID above."
+    ];
+
+    const rawMessage = formatSmtpEmail(ctx.sender, targetSender, subject, bodyLines.join("\n"), messageId);
+    const queueResponse = await sendSmtpEmail(ctx.sender, targetSender, rawMessage, ctx.mailHostname);
+    const result = {
+      success: true,
+      queueId,
+      recipient: targetSender,
+      messageId,
+      queueResponse,
+      sentAt: new Date().toISOString()
+    };
+    await auditService.log(req, "security.quarantine.warn_sender", "email_quarantine", queueId, result);
+    return result;
+  }
+
+  async sendQuarantineAwarenessToRecipients(req: Request, queueId: string, customMessage?: string) {
+    const item = await systemRepository.findQuarantineMessage(queueId);
+    if (!item) {
+      const error = new Error("Quarantine item was not found or is no longer held") as Error & { statusCode?: number };
+      error.statusCode = 404;
+      throw error;
+    }
+    const validRecipients = Array.from(new Set(item.recipients.map((r) => r.trim()).filter((r) => isDeliverableEmail(r))));
+    if (!validRecipients.length) {
+      const error = new Error("Quarantined message has no valid recipient address to notify") as Error & { statusCode?: number };
+      error.statusCode = 422;
+      throw error;
+    }
+
+    const ctx = await resolveSmtpNotificationContext("security");
+    const originalSubject = await this.getQuarantineSubjectSafe(queueId);
+    const senderText = item.sender?.trim() || "(empty sender)";
+    const deliveries: Array<{ recipient: string; messageId: string; queueResponse: string }> = [];
+
+    for (const recipient of validRecipients) {
+      const messageId = `<quarantine-awareness-${queueId}-${Date.now()}@${ctx.domain}>`;
+      const subject = `Security Awareness Notice: A message sent to you was quarantined (Ref: ${queueId})`;
+      const bodyLines = [
+        "Hello,",
+        "",
+        "This is a security awareness notice from your mail administration team.",
+        "",
+        "An incoming email addressed to you was held in security quarantine because it triggered our spam, phishing, or malware filters:",
+        `  - Quarantine Reference: ${queueId}`,
+        `  - Reported Sender: ${senderText}`,
+        `  - Recipient: ${recipient}`,
+        ...(originalSubject ? [`  - Subject: ${originalSubject}`] : []),
+        ...(item.arrivalTime ? [`  - Received At: ${item.arrivalTime}`] : []),
+        "",
+        "Security awareness reminders:",
+        "  1. Do not expect this message to be delivered unless an administrator verifies and releases it.",
+        "  2. Be cautious of unexpected attachments, urgent payment/password requests, or unfamiliar links.",
+        "  3. If you were expecting this email from a trusted contact, contact your IT/security administrator with the Quarantine Reference above.",
+        ...(customMessage?.trim() ? ["", "Additional administrator note:", customMessage.trim()] : [])
+      ];
+
+      const rawMessage = formatSmtpEmail(ctx.sender, recipient, subject, bodyLines.join("\n"), messageId);
+      const queueResponse = await sendSmtpEmail(ctx.sender, recipient, rawMessage, ctx.mailHostname);
+      deliveries.push({ recipient, messageId, queueResponse });
+    }
+
+    const result = {
+      success: true,
+      queueId,
+      recipients: deliveries.map((d) => d.recipient),
+      deliveries,
+      sentAt: new Date().toISOString()
+    };
+    await auditService.log(req, "security.quarantine.awareness_recipient", "email_quarantine", queueId, result);
+    return result;
+  }
+
+  async bulkQuarantineAction(
+    req: Request,
+    action: "rescan-release" | "delete" | "warn-sender" | "awareness-recipient",
+    queueIds: string[],
+    customMessage?: string
+  ) {
+    const uniqueIds = Array.from(new Set(queueIds));
+    const results: Array<{ queueId: string; status: "succeeded" | "failed"; message?: string }> = [];
+
+    for (const queueId of uniqueIds) {
+      try {
+        if (action === "rescan-release") {
+          await this.rescanAndReleaseQuarantinedMessage(req, queueId);
+          results.push({ queueId, status: "succeeded", message: "Rescanned and released" });
+        } else if (action === "delete") {
+          await this.deleteQuarantinedMessage(req, queueId);
+          results.push({ queueId, status: "succeeded", message: "Deleted" });
+        } else if (action === "warn-sender") {
+          const res = await this.sendQuarantineWarningToSender(req, queueId, customMessage);
+          results.push({ queueId, status: "succeeded", message: `Warning sent to ${res.recipient}` });
+        } else {
+          const res = await this.sendQuarantineAwarenessToRecipients(req, queueId, customMessage);
+          results.push({ queueId, status: "succeeded", message: `Awareness mail sent to ${res.recipients.join(", ")}` });
+        }
+      } catch (err: any) {
+        results.push({ queueId, status: "failed", message: err?.message || "Operation failed" });
+      }
+    }
+
+    const succeeded = results.filter((r) => r.status === "succeeded").length;
+    const failed = results.length - succeeded;
+    await auditService.log(req, `security.quarantine.bulk.${action.replace(/-/g, "_")}`, "email_quarantine", "bulk", {
+      total: results.length,
+      succeeded,
+      failed,
+      queueIds: uniqueIds
+    });
+
+    return { action, total: results.length, succeeded, failed, results };
   }
 
   async getTaskQueueStats() {

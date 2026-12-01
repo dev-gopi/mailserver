@@ -5,6 +5,7 @@ import { validate } from "../validation/validate";
 import {
   loginSchema,
   changePasswordSchema,
+  profileAvatarSchema,
   mailboxChangePasswordSchema,
   mfaVerifySchema,
   resetPasswordSchema,
@@ -28,6 +29,14 @@ authRouter.post(
   rejectCrossSiteRequest,
   validate({ body: loginSchema }),
   authController.login.bind(authController)
+);
+
+authRouter.patch(
+  "/profile/avatar",
+  requireAdmin,
+  requireCsrf,
+  validate({ body: profileAvatarSchema }),
+  authController.updateAvatar.bind(authController)
 );
 
 authRouter.post(

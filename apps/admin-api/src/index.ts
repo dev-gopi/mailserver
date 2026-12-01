@@ -3,6 +3,7 @@ import { app } from "./app";
 import { env } from "./config/env";
 import { db } from "./db/pool";
 import { backupService } from "./services/backup.service";
+import { registerSmtpDeliveryQueueHandler } from "./utils/smtp-mailer";
 import { securityPolicyService } from "./services/security-policy.service";
 import { eventService } from "./services/event.service";
 import { taskQueue } from "./queue/task-queue";
@@ -38,6 +39,7 @@ async function boot(): Promise<void> {
   // marked healthy (Postfix depends on API readiness during startup).
   await securityPolicyService.syncRspamdMaps();
   await eventService.start();
+  registerSmtpDeliveryQueueHandler();
   backupService.startScheduler();
   realtimeHub.start();
   server.listen(env.port, "0.0.0.0", () => {

@@ -9,8 +9,14 @@ import {
   mailboxCreateSchema,
   mailboxPatchSchema,
   mailboxTestAuthSchema,
+  mailboxIdParamSchema,
+  mailboxPasswordNotifyBodySchema,
+  mailboxPasswordBulkNotifySchema,
   aliasCreateSchema,
   aliasPatchSchema,
+  groupIdParamSchema,
+  groupCreateSchema,
+  groupUpdateSchema,
   listPaginationQuerySchema,
   testSmtpSchema,
   testSpamSchema,
@@ -22,6 +28,9 @@ import {
   administratorIdParamSchema,
   quarantineQueueIdParamSchema,
   quarantineListQuerySchema,
+  quarantineNotifyBodySchema,
+  quarantineBulkSchema,
+  quarantineBulkNotifySchema,
   globalSecurityPolicySchema,
   scopedSecurityPolicySchema,
   securityPolicyListEntrySchema,
@@ -42,6 +51,7 @@ import { companyController } from "../controllers/company.controller";
 import { domainController } from "../controllers/domain.controller";
 import { mailboxController } from "../controllers/mailbox.controller";
 import { aliasController } from "../controllers/alias.controller";
+import { groupController } from "../controllers/group.controller";
 import { auditController } from "../controllers/audit.controller";
 import { systemController } from "../controllers/system.controller";
 import { backupController } from "../controllers/backup.controller";
@@ -86,6 +96,22 @@ const quarantineRescanLimit = rateLimit({
   message: { error: "Quarantine rescans are limited to 4 requests per 15 minutes" }
 });
 
+const quarantineNotifyLimit = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 30,
+  standardHeaders: "draft-7",
+  legacyHeaders: false,
+  message: { error: "Quarantine notification emails are limited to 30 requests per 15 minutes" }
+});
+
+const mailboxNotifyLimit = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 30,
+  standardHeaders: "draft-7",
+  legacyHeaders: false,
+  message: { error: "Password reminder notification emails are limited to 30 requests per 15 minutes" }
+});
+
 // All routes behind authentication + forced password-change gate
 adminRouter.use(requireAdmin);
 adminRouter.use(requireCsrf);
@@ -124,6 +150,20 @@ adminRouter.post("/mailboxes", requireRoles("admin"), validate({ body: mailboxCr
 adminRouter.patch("/mailboxes/:id", requireRoles("admin"), validate({ body: mailboxPatchSchema }), mailboxController.update);
 adminRouter.delete("/mailboxes/:id", requireRoles("owner"), mailboxController.delete);
 adminRouter.post(
+  "/mailboxes/notify-default-password",
+  requireRoles("owner", "admin"),
+  mailboxNotifyLimit,
+  validate({ body: mailboxPasswordBulkNotifySchema }),
+  mailboxController.notifyDefaultPasswordBulk
+);
+adminRouter.post(
+  "/mailboxes/:id/notify-default-password",
+  requireRoles("owner", "admin"),
+  mailboxNotifyLimit,
+  validate({ params: mailboxIdParamSchema, body: mailboxPasswordNotifyBodySchema }),
+  mailboxController.notifyDefaultPassword
+);
+adminRouter.post(
   "/mailboxes/:id/test-auth",
   requireRoles("admin"),
   validate({ body: mailboxTestAuthSchema }),
@@ -136,6 +176,13 @@ adminRouter.get("/aliases/active", aliasController.listActive);
 adminRouter.post("/aliases", requireRoles("admin"), validate({ body: aliasCreateSchema }), aliasController.create);
 adminRouter.patch("/aliases/:id", requireRoles("admin"), validate({ body: aliasPatchSchema }), aliasController.updateActive);
 adminRouter.delete("/aliases/:id", requireRoles("owner"), aliasController.delete);
+
+// ── Distribution Groups (virtual_aliases backed fan-out delivery) ─────────────
+adminRouter.get("/groups", validate({ query: listPaginationQuerySchema }), groupController.list);
+adminRouter.get("/groups/:id", validate({ params: groupIdParamSchema }), groupController.get);
+adminRouter.post("/groups", requireRoles("admin"), validate({ body: groupCreateSchema }), groupController.create);
+adminRouter.patch("/groups/:id", requireRoles("admin"), validate({ params: groupIdParamSchema, body: groupUpdateSchema }), groupController.update);
+adminRouter.delete("/groups/:id", requireRoles("owner"), validate({ params: groupIdParamSchema }), groupController.delete);
 
 // ── Audit Log ──────────────────────────────────────────────────────────────────
 adminRouter.get("/audit-log", requireRoles("admin"), auditController.list);
@@ -169,8 +216,14 @@ adminRouter.post("/system/queue/flush", requireRoles("admin"), systemController.
 adminRouter.post("/system/test-smtp", requireRoles("admin"), validate({ body: testSmtpSchema }), systemController.testSmtp);
 adminRouter.post("/system/test-spam", requireRoles("owner", "admin"), scannerDiagnosticLimit, validate({ body: testSpamSchema }), systemController.testSpam);
 adminRouter.get("/quarantine", requireRoles("owner", "admin"), validate({ query: quarantineListQuerySchema }), systemController.getQuarantine);
+adminRouter.post("/quarantine/bulk/rescan-release", requireRoles("owner", "admin"), quarantineRescanLimit, validate({ body: quarantineBulkSchema }), systemController.bulkRescanReleaseQuarantine);
+adminRouter.post("/quarantine/bulk/delete", requireRoles("owner"), validate({ body: quarantineBulkSchema }), systemController.bulkDeleteQuarantine);
+adminRouter.post("/quarantine/bulk/warn-sender", requireRoles("owner", "admin"), quarantineNotifyLimit, validate({ body: quarantineBulkNotifySchema }), systemController.bulkWarnQuarantineSender);
+adminRouter.post("/quarantine/bulk/awareness-recipient", requireRoles("owner", "admin"), quarantineNotifyLimit, validate({ body: quarantineBulkNotifySchema }), systemController.bulkAwarenessQuarantineRecipient);
 adminRouter.get("/quarantine/:queueId/preview", requireRoles("owner", "admin"), quarantinePreviewLimit, validate({ params: quarantineQueueIdParamSchema }), systemController.previewQuarantine);
 adminRouter.post("/quarantine/:queueId/rescan-release", requireRoles("owner", "admin"), quarantineRescanLimit, validate({ params: quarantineQueueIdParamSchema }), systemController.rescanReleaseQuarantine);
+adminRouter.post("/quarantine/:queueId/warn-sender", requireRoles("owner", "admin"), quarantineNotifyLimit, validate({ params: quarantineQueueIdParamSchema, body: quarantineNotifyBodySchema }), systemController.warnQuarantineSender);
+adminRouter.post("/quarantine/:queueId/awareness-recipient", requireRoles("owner", "admin"), quarantineNotifyLimit, validate({ params: quarantineQueueIdParamSchema, body: quarantineNotifyBodySchema }), systemController.awarenessQuarantineRecipient);
 adminRouter.delete("/quarantine/:queueId", requireRoles("owner"), validate({ params: quarantineQueueIdParamSchema }), systemController.deleteQuarantine);
 
 // ── Organization security policies ───────────────────────────────────────────

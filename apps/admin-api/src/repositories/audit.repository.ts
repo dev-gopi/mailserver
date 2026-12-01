@@ -34,8 +34,7 @@ export class AuditRepository {
       `SELECT id, occurred_at, admin_id, action, entity_type, entity_id, ip_address, details
        FROM audit_log
        WHERE action LIKE 'security.policy.%'
-          OR action LIKE 'security.quarantine.rescan.%'
-          OR action = 'security.quarantine.delete'
+          OR action LIKE 'security.quarantine.%'
        ORDER BY id DESC
        LIMIT $1`,
       [boundedLimit]

@@ -107,6 +107,35 @@ export class MailboxController {
 
     return res.json(config);
   }
+
+  async notifyDefaultPassword(req: Request, res: Response) {
+    if (!canWrite(req)) {
+      return res.status(403).json({ error: "Read-only administrator" });
+    }
+    const id = Number(req.params.id);
+    if (!id || isNaN(id)) return res.status(400).json({ error: "Invalid mailbox ID" });
+
+    try {
+      const result = await mailboxService.notifyDefaultPasswordUser(req, id, req.body);
+      return res.json(result);
+    } catch (err: any) {
+      const status = typeof err?.statusCode === "number" ? err.statusCode : 500;
+      return res.status(status).json({ error: err?.message || "Failed to send password reminder email" });
+    }
+  }
+
+  async notifyDefaultPasswordBulk(req: Request, res: Response) {
+    if (!canWrite(req)) {
+      return res.status(403).json({ error: "Read-only administrator" });
+    }
+    try {
+      const result = await mailboxService.notifyDefaultPasswordUsersBulk(req, req.body);
+      return res.json(result);
+    } catch (err: any) {
+      const status = typeof err?.statusCode === "number" ? err.statusCode : 500;
+      return res.status(status).json({ error: err?.message || "Failed to send bulk password reminder emails" });
+    }
+  }
 }
 
 export const mailboxController = new MailboxController();

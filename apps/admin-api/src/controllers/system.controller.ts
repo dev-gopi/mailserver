@@ -136,6 +136,66 @@ export class SystemController {
     }
   }
 
+  async warnQuarantineSender(req: Request, res: Response) {
+    if (!canWrite(req)) return res.status(403).json({ error: "Read-only administrator" });
+    try {
+      const customMessage = typeof req.body?.customMessage === "string" ? req.body.customMessage : undefined;
+      return res.json(await systemService.sendQuarantineWarningToSender(req, req.params.queueId, customMessage));
+    } catch (err: any) {
+      const status = err.statusCode || (err.message?.includes("Invalid Postfix queue ID") ? 400 : 500);
+      return res.status(status).json({ error: err.message || "Failed to send warning email to sender" });
+    }
+  }
+
+  async awarenessQuarantineRecipient(req: Request, res: Response) {
+    if (!canWrite(req)) return res.status(403).json({ error: "Read-only administrator" });
+    try {
+      const customMessage = typeof req.body?.customMessage === "string" ? req.body.customMessage : undefined;
+      return res.json(await systemService.sendQuarantineAwarenessToRecipients(req, req.params.queueId, customMessage));
+    } catch (err: any) {
+      const status = err.statusCode || (err.message?.includes("Invalid Postfix queue ID") ? 400 : 500);
+      return res.status(status).json({ error: err.message || "Failed to send awareness email to recipient" });
+    }
+  }
+
+  async bulkRescanReleaseQuarantine(req: Request, res: Response) {
+    if (!canWrite(req)) return res.status(403).json({ error: "Read-only administrator" });
+    try {
+      return res.json(await systemService.bulkQuarantineAction(req, "rescan-release", req.body.queueIds));
+    } catch (err: any) {
+      return res.status(err.statusCode || 500).json({ error: err.message || "Bulk rescan & release failed" });
+    }
+  }
+
+  async bulkDeleteQuarantine(req: Request, res: Response) {
+    if (!canWrite(req)) return res.status(403).json({ error: "Read-only administrator" });
+    try {
+      return res.json(await systemService.bulkQuarantineAction(req, "delete", req.body.queueIds));
+    } catch (err: any) {
+      return res.status(err.statusCode || 500).json({ error: err.message || "Bulk delete failed" });
+    }
+  }
+
+  async bulkWarnQuarantineSender(req: Request, res: Response) {
+    if (!canWrite(req)) return res.status(403).json({ error: "Read-only administrator" });
+    try {
+      const customMessage = typeof req.body?.customMessage === "string" ? req.body.customMessage : undefined;
+      return res.json(await systemService.bulkQuarantineAction(req, "warn-sender", req.body.queueIds, customMessage));
+    } catch (err: any) {
+      return res.status(err.statusCode || 500).json({ error: err.message || "Bulk sender warning failed" });
+    }
+  }
+
+  async bulkAwarenessQuarantineRecipient(req: Request, res: Response) {
+    if (!canWrite(req)) return res.status(403).json({ error: "Read-only administrator" });
+    try {
+      const customMessage = typeof req.body?.customMessage === "string" ? req.body.customMessage : undefined;
+      return res.json(await systemService.bulkQuarantineAction(req, "awareness-recipient", req.body.queueIds, customMessage));
+    } catch (err: any) {
+      return res.status(err.statusCode || 500).json({ error: err.message || "Bulk recipient awareness failed" });
+    }
+  }
+
   async getTaskQueueStats(req: Request, res: Response) {
     const stats = await systemService.getTaskQueueStats();
     return res.json(stats);

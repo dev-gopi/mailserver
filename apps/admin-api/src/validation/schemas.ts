@@ -12,6 +12,14 @@ export const changePasswordSchema = z.object({
   newPassword: z.string().min(14, "Administrator password must be at least 14 characters").max(128)
 });
 
+export const profileAvatarSchema = z.object({
+  // The UI downscales images before upload. Keeping the stored data URI bounded
+  // prevents a profile preference from becoming a database or request-size sink.
+  avatarData: z.string()
+    .max(24 * 1024, "Profile photo must be 24 KB or smaller")
+    .regex(/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/, "Profile photo must be a PNG, JPEG, or WebP image"),
+});
+
 export const companyUpdateSchema = z.object({
   name: z.string().min(2, "Company name must be at least 2 characters").max(120),
   legalName: z.string().max(180).optional().nullable(),
@@ -62,6 +70,28 @@ export const mailboxChangePasswordSchema = z.object({
   newPassword: z.string().min(12, "New password must be at least 12 characters").max(128)
 });
 
+export const mailboxIdParamSchema = z.object({
+  id: z.coerce.number().int().positive("Invalid mailbox ID")
+});
+
+const safeHttpUrlSchema = z
+  .string()
+  .trim()
+  .url("Invalid URL")
+  .max(500)
+  .refine((value) => /^https?:\/\//i.test(value), "URL must use http:// or https://");
+
+export const mailboxPasswordNotifyBodySchema = z.object({
+  customMessage: z.string().trim().max(2000).optional(),
+  changePasswordUrl: safeHttpUrlSchema.optional()
+}).optional().default({});
+
+export const mailboxPasswordBulkNotifySchema = z.object({
+  mailboxIds: z.array(z.coerce.number().int().positive()).min(1, "Select at least one mailbox").max(200, "Bulk notifications are limited to 200 mailboxes at a time").optional(),
+  customMessage: z.string().trim().max(2000).optional(),
+  changePasswordUrl: safeHttpUrlSchema.optional()
+}).optional().default({});
+
 export const aliasCreateSchema = z.object({
   source: z.string().email("Invalid source email address"),
   destination: z.string().email("Invalid destination email address")
@@ -70,6 +100,27 @@ export const aliasCreateSchema = z.object({
 export const aliasPatchSchema = z.object({
   active: z.boolean({ message: "active boolean is required" })
 });
+
+export const groupIdParamSchema = z.object({
+  id: z.coerce.number().int().positive("Invalid group ID")
+});
+
+export const groupCreateSchema = z.object({
+  address: z.string().trim().email("Invalid group email address").max(254),
+  name: z.string().trim().max(120, "Group name cannot exceed 120 characters").optional().nullable(),
+  description: z.string().trim().max(500, "Description cannot exceed 500 characters").optional().nullable(),
+  members: z.array(z.string().trim().email("Invalid member email address").max(254)).max(500, "A group can have at most 500 members").optional().default([])
+});
+
+export const groupUpdateSchema = z.object({
+  name: z.string().trim().max(120, "Group name cannot exceed 120 characters").optional().nullable(),
+  description: z.string().trim().max(500, "Description cannot exceed 500 characters").optional().nullable(),
+  active: z.boolean().optional(),
+  members: z.array(z.string().trim().email("Invalid member email address").max(254)).max(500, "A group can have at most 500 members").optional()
+}).refine(
+  (value) => value.name !== undefined || value.description !== undefined || value.active !== undefined || value.members !== undefined,
+  "At least one group attribute must be provided"
+);
 
 export const listPaginationQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(100).optional(),
@@ -167,13 +218,27 @@ export const administratorUpdateSchema = z.object({
 
 export const administratorIdParamSchema = z.object({ id: z.coerce.number().int().positive() });
 
+export const quarantineQueueIdSchema = z.string().min(5).max(64).regex(/^[A-Za-z0-9]+$/, "Invalid Postfix queue ID");
+
 export const quarantineQueueIdParamSchema = z.object({
-  queueId: z.string().min(5).max(64).regex(/^[A-Za-z0-9]+$/, "Invalid Postfix queue ID")
+  queueId: quarantineQueueIdSchema
 });
 
 export const quarantineListQuerySchema = z.object({
   offset: z.coerce.number().int().min(0).max(1_000_000_000).default(0),
   limit: z.coerce.number().int().min(1).max(100).default(50)
+});
+
+export const quarantineNotifyBodySchema = z.object({
+  customMessage: z.string().trim().max(2000).optional()
+}).optional().default({});
+
+export const quarantineBulkSchema = z.object({
+  queueIds: z.array(quarantineQueueIdSchema).min(1, "Select at least one quarantined message").max(100, "Bulk actions are limited to 100 messages at a time")
+});
+
+export const quarantineBulkNotifySchema = quarantineBulkSchema.extend({
+  customMessage: z.string().trim().max(2000).optional()
 });
 
 

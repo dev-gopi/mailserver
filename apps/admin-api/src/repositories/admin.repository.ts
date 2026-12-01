@@ -89,6 +89,14 @@ export class AdminRepository {
     return res.rows[0] || null;
   }
 
+  async updateAvatar(id: number, avatarData: string | null): Promise<Pick<AdminEntity, "id" | "username" | "role" | "avatar_data"> | null> {
+    const result = await db.query<Pick<AdminEntity, "id" | "username" | "role" | "avatar_data">>(
+      "UPDATE admins SET avatar_data = $1, updated_at = now() WHERE id = $2 RETURNING id, username, role, avatar_data",
+      [avatarData, id]
+    );
+    return result.rows[0] || null;
+  }
+
   async recordFailedLogin(id: number): Promise<void> {
     // After an expired lock, start a fresh failure window instead of carrying
     // the threshold count forward and immediately locking the account again.
