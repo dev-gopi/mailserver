@@ -161,6 +161,8 @@ adminRouter.post("/events/retention/run", requireRoles("owner"), eventController
 
 // ── System Services & Diagnostics ─────────────────────────────────────────────
 adminRouter.get("/system/services", systemController.checkServices);
+adminRouter.get("/system/services/restart-status", systemController.getServiceRestartStatus);
+adminRouter.post("/system/services/:service/restart", requireRoles("owner"), systemController.restartService);
 adminRouter.get("/system/queue", requireRoles("admin"), systemController.getMailQueue);
 adminRouter.get("/system/certificate", systemController.getCertificateHealth);
 adminRouter.post("/system/queue/flush", requireRoles("admin"), systemController.flushMailQueue);

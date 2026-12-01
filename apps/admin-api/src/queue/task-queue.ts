@@ -232,11 +232,11 @@ export class TaskQueue extends EventEmitter {
         await this.execute(parsed.job, payload);
       } catch {
         this.redisConnected = false;
-        const failedWorker = this.worker;
+        // A Redis restart has already closed this worker's socket. Calling
+        // node-redis `disconnect()` again can throw ClientClosedError on a
+        // later socket callback, which would terminate the API process and
+        // turn a normal Redis restart into an Nginx 502.
         this.worker = null;
-        if (failedWorker) {
-          try { failedWorker.disconnect(); } catch { /* already disconnected */ }
-        }
         if (!this.stopping) this.scheduleReconnect(true);
         break;
       }

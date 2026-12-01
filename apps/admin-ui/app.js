@@ -19,6 +19,7 @@ const state = {
   eventAlertRules: [],
   eventRetention: null,
   dashboardData: null,
+  serviceRestartEnabled: false,
   mailAnalytics: null,
   company: null,
   activeDnsDomain: null,
@@ -568,11 +569,13 @@ async function loadAliases() {
 
 async function loadOverview() {
   try {
-    const [dashboard, clientConfig] = await Promise.all([
+    const [dashboard, clientConfig, restartStatus] = await Promise.all([
       request("/api/dashboard"),
-      request("/api/mailboxes/client-config").catch(() => null)
+      request("/api/mailboxes/client-config").catch(() => null),
+      request("/api/system/services/restart-status").catch(() => ({ enabled: false }))
     ]);
     state.dashboardData = dashboard;
+    state.serviceRestartEnabled = restartStatus.enabled === true;
     if (clientConfig) state.clientConfig = clientConfig;
     renderOverview();
     if (dashboard.services) {
@@ -870,7 +873,7 @@ function escapeHtml(str) {
 // Master Refresh
 async function refreshAllData() {
   try {
-    const [dashboard, company, domains, mailboxes, aliases, clientConfig, backupData, mailAnalytics, dnsSettings] = await Promise.all([
+    const [dashboard, company, domains, mailboxes, aliases, clientConfig, backupData, mailAnalytics, dnsSettings, restartStatus] = await Promise.all([
       request("/api/dashboard"),
       request("/api/company"),
       request("/api/domains"),
@@ -879,7 +882,8 @@ async function refreshAllData() {
       request("/api/mailboxes/client-config"),
       request("/api/backups").catch(() => null),
       request(`/api/analytics/mail?days=${Number($("mail-analytics-period")?.value || 30)}`).catch(() => null),
-      request("/api/system/dns-settings").catch(() => null)
+      request("/api/system/dns-settings").catch(() => null),
+      request("/api/system/services/restart-status").catch(() => ({ enabled: false }))
     ]);
 
     state.dashboardData = dashboard;
@@ -890,6 +894,7 @@ async function refreshAllData() {
     state.aliases = aliases;
     state.clientConfig = clientConfig;
     state.dnsSettings = dnsSettings;
+    state.serviceRestartEnabled = restartStatus.enabled === true;
 
     if (backupData) {
       state.backups = backupData.backups || [];
@@ -3186,11 +3191,36 @@ function renderServicesHealth(services = []) {
           <div class="service-banner" title="${escapeHtml(bannerText)}">
             ${escapeHtml(bannerText)}
           </div>
+          ${state.serviceRestartEnabled && state.adminUser?.role === "owner" ? `<div class="mt-3">
+            <button class="btn btn-secondary btn-xs" onclick="restartService('${escapeHtml(s.service)}', this)">Restart service</button>
+          </div>` : ""}
         </div>
       </div>
     `;
   }).join("");
 }
+
+async function restartService(service, button) {
+  if (!window.confirm(`Restart ${service}? Mail processing for this service may be briefly interrupted.`)) return;
+  const originalLabel = button?.textContent;
+  if (button) {
+    button.disabled = true;
+    button.textContent = "Restarting…";
+  }
+  try {
+    const result = await request(`/api/system/services/${encodeURIComponent(service)}/restart`, { method: "POST" });
+    showToast("Restart Requested", result.message || `${service} is restarting.`, "success");
+    window.setTimeout(() => { void runDiagnosticsNow(); }, 3000);
+  } catch (err) {
+    showToast("Restart Failed", err.message, "error");
+  } finally {
+    if (button) {
+      button.disabled = false;
+      button.textContent = originalLabel;
+    }
+  }
+}
+window.restartService = restartService;
 
 function renderQueueStats(queue = {}, taskQueue = {}) {
   if ($("queue-active-count")) $("queue-active-count").textContent = queue.activeCount || 0;

@@ -11,11 +11,51 @@ import { taskQueue } from "../queue/task-queue";
 import { resolve4, resolveMx, resolveTxt, reverse } from "dns/promises";
 import { randomUUID } from "crypto";
 import net from "net";
+import http from "node:http";
 import { env } from "../config/env";
 import { securityPolicyService } from "./security-policy.service";
 import { parseQuarantineMessagePreview } from "../utils/quarantine-preview";
 
 export class SystemService {
+  private readonly restartableServices: Record<string, string> = {
+    postfix: "postfix",
+    dovecot: "dovecot",
+    rspamd: "rspamd",
+    clamav: "clamav",
+    postgresql: "db",
+    redis: "redis",
+    "postfix-bridge": "postfix"
+  };
+
+  async restartService(req: Request, service: string) {
+    const composeService = this.restartableServices[service];
+    if (!composeService) {
+      const error = new Error("This service cannot be restarted from the console") as Error & { statusCode?: number };
+      error.statusCode = 400;
+      throw error;
+    }
+
+    const containerName = `${process.env.COMPOSE_PROJECT_NAME ?? "mailserver"}-${composeService}-1`;
+    await new Promise<void>((resolve, reject) => {
+      const request = http.request({
+        socketPath: env.services.dockerSocketPath,
+        path: `/containers/${encodeURIComponent(containerName)}/restart?t=30`,
+        method: "POST",
+        timeout: 35_000
+      }, (response) => {
+        response.resume();
+        if (response.statusCode === 204) return resolve();
+        reject(new Error(`Docker restart failed for ${service} (HTTP ${response.statusCode ?? "unknown"})`));
+      });
+      request.once("timeout", () => request.destroy(new Error("Docker restart request timed out")));
+      request.once("error", reject);
+      request.end();
+    });
+    const result = { success: true, service, message: `${service} restart requested`, requestedAt: new Date().toISOString() };
+    await auditService.log(req, "system.service.restart", "system", service, result);
+    return result;
+  }
+
   /**
    * Rspamd's /checkv2 endpoint expects an RFC 822 message.  The diagnostic UI
    * also accepts a quick body-only sample, so give that form the minimum

@@ -1,6 +1,7 @@
 import { Request, Response } from "express";
 import { systemService } from "../services/system.service";
 import { systemRepository } from "../repositories/system.repository";
+import { env } from "../config/env";
 
 const canWrite = (req: Request) => req.admin?.role !== "viewer";
 
@@ -21,6 +22,20 @@ export class SystemController {
     } catch (err: any) {
       return res.status(500).json({ error: err.message || "Service check failed" });
     }
+  }
+
+  async restartService(req: Request, res: Response) {
+    if (req.admin?.role !== "owner") return res.status(403).json({ error: "Only an owner can restart services" });
+    if (!env.services.serviceRestartEnabled) return res.status(403).json({ error: "Service restart controls are disabled by SERVICE_RESTART_ENABLED" });
+    try {
+      return res.json(await systemService.restartService(req, req.params.service));
+    } catch (err: any) {
+      return res.status(err.statusCode || 500).json({ error: err.message || "Service restart failed" });
+    }
+  }
+
+  async getServiceRestartStatus(_req: Request, res: Response) {
+    return res.json({ enabled: env.services.serviceRestartEnabled });
   }
 
   async getMailQueue(req: Request, res: Response) {

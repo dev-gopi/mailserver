@@ -65,12 +65,10 @@ services:
     networks:
       mailnet: {}     # outbound DNS and threat-feed access; no scanner listener binds here
       filternet:
-        ipv4_address: 172.30.0.2
         aliases:
           - rspamd-filter
       dbnet: {}       # authenticated Redis/Bayes backend
       scanadminnet:
-        ipv4_address: 172.32.0.2
         aliases:
           - rspamd-admin
       clamavnet:
@@ -85,7 +83,7 @@ services:
     healthcheck:
       # Exercise the private HTTP scanner with a valid request. A bare TCP
       # connection to the Milter listener produces a misleading EOF error.
-      test: ["CMD-SHELL", "rspamc -t 5 -h 172.32.0.2:11333 --empty symbols >/dev/null"]
+      test: ["CMD-SHELL", "rspamc -t 5 -h rspamd-admin:11333 --empty symbols >/dev/null"]
       interval: 20s
       timeout: 8s
       retries: 5
@@ -435,6 +433,7 @@ services:
       RSPAMD_POLICY_MAP_DIR: /var/lib/mailcore-rspamd-maps
       CLAMAV_HOST: clamav-scanner
       CLAMAV_PORT: ${CLAMAV_PORT:?set CLAMAV_PORT in .env}
+      SERVICE_RESTART_ENABLED: ${SERVICE_RESTART_ENABLED:-false}
       DKIM_KEY_DIR: /var/lib/opendkim/keys
       DKIM_KEY_UID: 10001
       MAIL_STORAGE_PATH: /var/mail/vhosts
@@ -465,6 +464,9 @@ services:
       - auth_encryption_key
       - redis_password
     volumes:
+      # Restart requests are owner-only and restricted to the fixed allowlist
+      # in the API. The Docker socket is needed solely for that operation.
+      - /var/run/docker.sock:/var/run/docker.sock
       - mailcore_monitoring_secrets:/run/mailcore-secrets:ro
       - maildata:/var/mail/vhosts
       - dkimkeys:/var/lib/opendkim
