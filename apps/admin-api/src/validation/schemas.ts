@@ -74,6 +74,48 @@ export const mailboxIdParamSchema = z.object({
   id: z.coerce.number().int().positive("Invalid mailbox ID")
 });
 
+const autoReplyFields = {
+  enabled: z.boolean(),
+  subject: z.string().trim().min(1, "Subject is required").max(200, "Subject cannot exceed 200 characters"),
+  body: z.string().trim().max(10000, "Message body cannot exceed 10,000 characters"),
+  startAt: z.string().datetime({ offset: true }).optional().nullable(),
+  endAt: z.string().datetime({ offset: true }).optional().nullable(),
+  replyIntervalDays: z.coerce.number().int().min(1, "Reply interval must be at least 1 day").max(365, "Reply interval cannot exceed 365 days").optional().default(1)
+};
+
+function validateAutoReplyConstraints(
+  data: { enabled: boolean; body: string; startAt?: string | null; endAt?: string | null },
+  ctx: z.RefinementCtx
+) {
+  if (data.enabled && !data.body.trim()) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["body"],
+      message: "Auto-reply message is required when auto-reply is enabled"
+    });
+  }
+  if (data.startAt && data.endAt && new Date(data.endAt) <= new Date(data.startAt)) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["endAt"],
+      message: "End date must be after start date"
+    });
+  }
+}
+
+export const autoReplyUpdateSchema = z.object(autoReplyFields).superRefine(validateAutoReplyConstraints);
+
+export const mailboxSelfAutoReplyLookupSchema = z.object({
+  email: z.string().trim().email("A valid email address is required").max(254),
+  password: z.string().min(1, "Password is required").max(256)
+});
+
+export const mailboxSelfAutoReplyUpdateSchema = z.object({
+  email: z.string().trim().email("A valid email address is required").max(254),
+  password: z.string().min(1, "Password is required").max(256),
+  ...autoReplyFields
+}).superRefine(validateAutoReplyConstraints);
+
 const safeHttpUrlSchema = z
   .string()
   .trim()

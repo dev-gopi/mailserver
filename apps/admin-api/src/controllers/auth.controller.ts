@@ -1,6 +1,7 @@
 import { Request, Response } from "express";
 import { authService } from "../services/auth.service";
 import { mailboxService } from "../services/mailbox.service";
+import { autoReplyService } from "../services/auto-reply.service";
 import { clearAdminSessionCookies, setAdminSessionCookies } from "../utils/session-cookie";
 
 export class AuthController {
@@ -67,6 +68,29 @@ export class AuthController {
       return res.json(result);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : "Failed to change mailbox password";
+      const status = message.includes("Invalid") ? 401 : 400;
+      return res.status(status).json({ error: message });
+    }
+  }
+
+  async lookupMailboxAutoReply(req: Request, res: Response) {
+    try {
+      const { email, password } = req.body;
+      const result = await autoReplyService.lookupByMailboxUser(req, { email, password });
+      return res.json(result);
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : "Failed to load auto-reply settings";
+      const status = message.includes("Invalid") ? 401 : 400;
+      return res.status(status).json({ error: message });
+    }
+  }
+
+  async updateMailboxAutoReply(req: Request, res: Response) {
+    try {
+      const result = await autoReplyService.upsertByMailboxUser(req, req.body);
+      return res.json(result);
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : "Failed to save auto-reply settings";
       const status = message.includes("Invalid") ? 401 : 400;
       return res.status(status).json({ error: message });
     }

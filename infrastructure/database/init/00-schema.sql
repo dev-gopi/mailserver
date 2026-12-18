@@ -211,3 +211,19 @@ CREATE TABLE IF NOT EXISTS event_retention_settings (
 );
 INSERT INTO event_retention_settings (id) VALUES (TRUE) ON CONFLICT (id) DO NOTHING;
 
+CREATE TABLE IF NOT EXISTS mailbox_auto_replies (
+  id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  mailbox_id BIGINT NOT NULL UNIQUE REFERENCES mailboxes(id) ON DELETE CASCADE,
+  enabled BOOLEAN NOT NULL DEFAULT FALSE,
+  subject TEXT NOT NULL DEFAULT 'Out of Office',
+  body TEXT NOT NULL DEFAULT '',
+  start_at TIMESTAMPTZ,
+  end_at TIMESTAMPTZ,
+  reply_interval_days INTEGER NOT NULL DEFAULT 1 CHECK (reply_interval_days BETWEEN 1 AND 365),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CHECK (end_at IS NULL OR start_at IS NULL OR end_at > start_at)
+);
+DROP TRIGGER IF EXISTS mailbox_auto_replies_touch ON mailbox_auto_replies;
+CREATE TRIGGER mailbox_auto_replies_touch BEFORE UPDATE ON mailbox_auto_replies FOR EACH ROW EXECUTE FUNCTION touch_updated_at();
+

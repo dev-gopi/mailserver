@@ -27,12 +27,14 @@ export class MailboxRepository {
         m.display_name,
         m.maildir,
         m.quota_bytes,
+        COALESCE(ar.enabled, FALSE) AS auto_reply_enabled,
         m.active,
         m.password_changed_at,
         m.created_at,
         m.updated_at
       FROM   mailboxes m
       JOIN   domains   d ON d.id = m.domain_id
+      LEFT JOIN mailbox_auto_replies ar ON ar.mailbox_id = m.id
       ORDER  BY m.address ASC
     `);
     return Promise.all(res.rows.map(async (mailbox) => ({
@@ -45,8 +47,11 @@ export class MailboxRepository {
     const [rows, count] = await Promise.all([
       db.query<MailboxEntity>(
         `SELECT m.id, m.domain_id, d.name AS domain_name, m.address, m.display_name,
-                m.maildir, m.quota_bytes, m.active, m.password_changed_at, m.created_at, m.updated_at
-         FROM mailboxes m JOIN domains d ON d.id = m.domain_id
+                m.maildir, m.quota_bytes, COALESCE(ar.enabled, FALSE) AS auto_reply_enabled,
+                m.active, m.password_changed_at, m.created_at, m.updated_at
+         FROM mailboxes m
+         JOIN domains d ON d.id = m.domain_id
+         LEFT JOIN mailbox_auto_replies ar ON ar.mailbox_id = m.id
          ORDER BY m.address ASC LIMIT $1 OFFSET $2`,
         [limit, offset]
       ),

@@ -1,5 +1,6 @@
 import { Request, Response } from "express";
 import { mailboxService } from "../services/mailbox.service";
+import { autoReplyService } from "../services/auto-reply.service";
 
 const canWrite = (req: Request) => req.admin?.role !== "viewer";
 
@@ -134,6 +135,51 @@ export class MailboxController {
     } catch (err: any) {
       const status = typeof err?.statusCode === "number" ? err.statusCode : 500;
       return res.status(status).json({ error: err?.message || "Failed to send bulk password reminder emails" });
+    }
+  }
+
+  async getAutoReply(req: Request, res: Response) {
+    const id = Number(req.params.id);
+    if (!id || isNaN(id)) return res.status(400).json({ error: "Invalid mailbox ID" });
+
+    try {
+      const result = await autoReplyService.getForMailbox(id);
+      return res.json(result);
+    } catch (err: any) {
+      const status = err?.message?.includes("not found") ? 404 : 400;
+      return res.status(status).json({ error: err?.message || "Failed to load auto-reply settings" });
+    }
+  }
+
+  async updateAutoReply(req: Request, res: Response) {
+    if (!canWrite(req)) {
+      return res.status(403).json({ error: "Read-only administrator" });
+    }
+    const id = Number(req.params.id);
+    if (!id || isNaN(id)) return res.status(400).json({ error: "Invalid mailbox ID" });
+
+    try {
+      const result = await autoReplyService.upsertForMailbox(req, id, req.body);
+      return res.json(result);
+    } catch (err: any) {
+      const status = err?.message?.includes("not found") ? 404 : 400;
+      return res.status(status).json({ error: err?.message || "Failed to save auto-reply settings" });
+    }
+  }
+
+  async deleteAutoReply(req: Request, res: Response) {
+    if (!canWrite(req)) {
+      return res.status(403).json({ error: "Read-only administrator" });
+    }
+    const id = Number(req.params.id);
+    if (!id || isNaN(id)) return res.status(400).json({ error: "Invalid mailbox ID" });
+
+    try {
+      const result = await autoReplyService.deleteForMailbox(req, id);
+      return res.json(result);
+    } catch (err: any) {
+      const status = err?.message?.includes("not found") ? 404 : 400;
+      return res.status(status).json({ error: err?.message || "Failed to disable auto-reply" });
     }
   }
 }

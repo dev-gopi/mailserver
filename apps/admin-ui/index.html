@@ -88,11 +88,17 @@
         </button>
 
         <div class="auth-alt-action" style="margin-top: 1.25rem; text-align: center; border-top: 1px solid rgba(255, 255, 255, 0.1); padding-top: 1.25rem;">
-          <p style="font-size: 0.85rem; color: var(--text-muted); margin-bottom: 0.6rem;">Mailbox user? Change your email password:</p>
-          <button type="button" class="btn btn-secondary btn-block" onclick="showView('mailbox-password')">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="margin-right: 6px;"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
-            <span>Change Mailbox Password</span>
-          </button>
+          <p style="font-size: 0.85rem; color: var(--text-muted); margin-bottom: 0.6rem;">Mailbox user self-service:</p>
+          <div style="display: flex; flex-direction: column; gap: 0.5rem;">
+            <button type="button" class="btn btn-secondary btn-block" onclick="showView('mailbox-auto-reply')">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="margin-right: 6px;"><polyline points="9 17 4 12 9 7"/><path d="M20 18v-2a4 4 0 0 0-4-4H4"/></svg>
+              <span>Manage Auto-Reply (Out of Office)</span>
+            </button>
+            <button type="button" class="btn btn-secondary btn-block" onclick="showView('mailbox-password')">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="margin-right: 6px;"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+              <span>Change Mailbox Password</span>
+            </button>
+          </div>
         </div>
       </form>
 
@@ -307,6 +313,109 @@
           <a href="#" class="auth-link" onclick="showView('login'); return false;">&larr; Back to Administrator Sign In</a>
         </div>
       </form>
+    </div>
+  </section>
+
+  <!-- AUTH: Mailbox User Self-Service Auto-Reply View -->
+  <section id="view-mailbox-auto-reply" class="auth-wrapper hidden">
+    <div class="auth-card auth-card-compact">
+      <div class="auth-brand">
+        <div class="brand-badge">
+          <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 17 4 12 9 7"/><path d="M20 18v-2a4 4 0 0 0-4-4H4"/></svg>
+        </div>
+        <h1>Mailbox Auto-Reply</h1>
+        <p class="auth-subtitle">Configure your automatic Out of Office reply.</p>
+      </div>
+
+      <div id="mailbox-autoreply-error" class="form-inline-error hidden">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+        <span id="mailbox-autoreply-error-text">Failed to load auto-reply settings</span>
+      </div>
+
+      <div id="mailbox-autoreply-success" class="alert-box alert-success hidden" style="margin-bottom: 1.25rem;">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="20 6 9 17 4 12"/></svg>
+        <div>
+          <strong>Auto-Reply Saved!</strong>
+          <p id="mailbox-autoreply-success-text" style="margin: 4px 0 0; font-size: 0.85rem;">Your auto-reply settings are now active.</p>
+        </div>
+      </div>
+
+      <form id="mailbox-autoreply-lookup-form" class="auth-form" onsubmit="handleMailboxAutoReplyLookup(event)">
+        <div class="form-group">
+          <label for="mb-ar-email">Mailbox Email Address</label>
+          <div class="input-with-icon">
+            <svg class="input-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"/><polyline points="22,6 12,13 2,6"/></svg>
+            <input id="mb-ar-email" type="email" placeholder="e.g. user@yourdomain.com" required autocomplete="username">
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="mb-ar-password">Mailbox Password</label>
+          <div class="input-with-icon">
+            <svg class="input-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+            <input id="mb-ar-password" type="password" placeholder="Your email password" required autocomplete="current-password">
+            <button type="button" class="btn-toggle-pw" onclick="togglePasswordVisibility('mb-ar-password', this)" title="Show/Hide password">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+            </button>
+          </div>
+        </div>
+
+        <button type="submit" id="btn-mb-ar-lookup" class="btn btn-primary btn-block">
+          <span>Continue to Auto-Reply Settings</span>
+        </button>
+      </form>
+
+      <form id="mailbox-autoreply-edit-form" class="auth-form hidden" onsubmit="handleMailboxAutoReplySave(event)">
+        <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; padding: 8px 12px; border-radius: 8px; background: rgba(255,255,255,0.04); border: 1px solid var(--border-color);">
+          <div>
+            <div style="font-size: 0.78rem; color: var(--text-muted);">Signed in as</div>
+            <div id="mb-ar-signed-in-email" class="font-mono text-bold" style="font-size: 0.9rem;">—</div>
+          </div>
+          <button type="button" class="btn btn-secondary btn-xs" onclick="resetMailboxAutoReplySession()">Switch Account</button>
+        </div>
+
+        <div class="form-group">
+          <label style="display: flex; align-items: center; gap: 10px; cursor: pointer;">
+            <input id="mb-ar-enabled" type="checkbox" style="width: 18px; height: 18px;">
+            <span>Enable Auto-Reply</span>
+          </label>
+        </div>
+
+        <div class="form-group">
+          <label for="mb-ar-subject">Reply Subject</label>
+          <input id="mb-ar-subject" type="text" maxlength="200" placeholder="Out of Office" required>
+        </div>
+
+        <div class="form-group">
+          <label for="mb-ar-body">Auto-Reply Message</label>
+          <textarea id="mb-ar-body" rows="5" maxlength="10000" placeholder="Thank you for your email. I am currently out of the office and will respond when I return."></textarea>
+        </div>
+
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+          <div class="form-group">
+            <label for="mb-ar-start">Start Date (optional)</label>
+            <input id="mb-ar-start" type="datetime-local">
+          </div>
+          <div class="form-group">
+            <label for="mb-ar-end">End Date (optional)</label>
+            <input id="mb-ar-end" type="datetime-local">
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="mb-ar-interval">Reply Once Every (days)</label>
+          <input id="mb-ar-interval" type="number" min="1" max="365" value="1" required>
+          <small class="form-hint">Avoids sending repeated auto-replies to the same sender within this many days.</small>
+        </div>
+
+        <button type="submit" id="btn-mb-ar-save" class="btn btn-primary btn-block">
+          <span>Save Auto-Reply</span>
+        </button>
+      </form>
+
+      <div style="text-align: center; margin-top: 16px;">
+        <a href="#" class="auth-link" onclick="showView('login'); return false;">&larr; Back to Administrator Sign In</a>
+      </div>
     </div>
   </section>
 
@@ -2365,6 +2474,62 @@
         <div class="modal-footer">
           <button type="button" class="btn btn-secondary" onclick="closeModal('modal-create-user')">Cancel</button>
           <button type="submit" id="btn-submit-user" class="btn btn-primary">Create Mailbox</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: Mailbox Auto-Reply (Admin) -->
+  <div id="modal-mailbox-auto-reply" class="modal-backdrop hidden" onclick="handleBackdropClick(event, 'modal-mailbox-auto-reply')">
+    <div class="modal-window">
+      <div class="modal-header">
+        <div>
+          <h3>Mailbox Auto-Reply</h3>
+          <p id="admin-ar-address" class="modal-subtitle font-mono text-bold">—</p>
+        </div>
+        <button class="btn-modal-close" onclick="closeModal('modal-mailbox-auto-reply')" title="Close">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <form id="admin-mailbox-autoreply-form" onsubmit="saveMailboxAutoReplyModal(event)">
+        <input type="hidden" id="admin-ar-mailbox-id">
+        <div class="modal-body">
+          <div class="form-group">
+            <label style="display: flex; align-items: center; gap: 10px; cursor: pointer;">
+              <input id="admin-ar-enabled" type="checkbox" style="width: 18px; height: 18px;">
+              <span>Enable Auto-Reply</span>
+            </label>
+          </div>
+          <div class="form-group">
+            <label for="admin-ar-subject">Reply Subject</label>
+            <input id="admin-ar-subject" type="text" maxlength="200" placeholder="Out of Office" required>
+          </div>
+          <div class="form-group">
+            <label for="admin-ar-body">Auto-Reply Message</label>
+            <textarea id="admin-ar-body" rows="5" maxlength="10000" placeholder="Enter the automatic reply message..."></textarea>
+          </div>
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+            <div class="form-group">
+              <label for="admin-ar-start">Start Date (optional)</label>
+              <input id="admin-ar-start" type="datetime-local">
+            </div>
+            <div class="form-group">
+              <label for="admin-ar-end">End Date (optional)</label>
+              <input id="admin-ar-end" type="datetime-local">
+            </div>
+          </div>
+          <div class="form-group">
+            <label for="admin-ar-interval">Reply Frequency (days)</label>
+            <input id="admin-ar-interval" type="number" min="1" max="365" value="1" required>
+            <small class="form-hint">Minimum days between auto-replies to the same sender.</small>
+          </div>
+        </div>
+        <div class="modal-footer" style="justify-content: space-between;">
+          <button type="button" class="btn btn-secondary" onclick="disableMailboxAutoReplyModal()">Remove Auto-Reply</button>
+          <div style="display: flex; gap: 8px;">
+            <button type="button" class="btn btn-secondary" onclick="closeModal('modal-mailbox-auto-reply')">Cancel</button>
+            <button type="submit" id="btn-admin-ar-save" class="btn btn-primary">Save Auto-Reply</button>
+          </div>
         </div>
       </form>
     </div>

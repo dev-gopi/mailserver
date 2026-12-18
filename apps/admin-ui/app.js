@@ -489,33 +489,42 @@ function showDesktopNotification(title, body, tag = "mailcore-security-alert") {
   }
 }
 
-// View Switching: login, 2fa, forgot, setup, mailbox-password, app
+// View Switching: login, 2fa, forgot, setup, mailbox-password, mailbox-auto-reply, app
 function showView(name) {
   // Clear any sensitive inputs from previously viewed screens
   clearSensitiveInputsInElement(document);
+  if (name !== "mailbox-auto-reply" && typeof resetMailboxAutoReplySession === "function") {
+    resetMailboxAutoReplySession();
+  }
 
   $("view-login")?.classList.toggle("hidden", name !== "login");
   $("view-2fa")?.classList.toggle("hidden", name !== "2fa");
   $("view-forgot")?.classList.toggle("hidden", name !== "forgot");
   $("view-setup")?.classList.toggle("hidden", name !== "setup");
   $("view-mailbox-password")?.classList.toggle("hidden", name !== "mailbox-password");
+  $("view-mailbox-auto-reply")?.classList.toggle("hidden", name !== "mailbox-auto-reply");
   $("view-app")?.classList.toggle("hidden", name !== "app");
 
   if (name === "login") {
     loadLoginCaptcha();
   }
 
-  if (name === "mailbox-password") {
+  if (name === "mailbox-password" || name === "mailbox-auto-reply") {
     // Reset any previous state/messages
     $("mailbox-password-error")?.classList.add("hidden");
     $("mailbox-password-success")?.classList.add("hidden");
+    $("mailbox-autoreply-error")?.classList.add("hidden");
+    $("mailbox-autoreply-success")?.classList.add("hidden");
     // Pre-populate email from URL hash or query if present
     try {
       const hash = window.location.hash || "";
       if (hash.includes("email=")) {
         const email = decodeURIComponent(hash.split("email=")[1]?.split("&")[0] || "");
-        if (email && $("mb-self-email")) {
+        if (email && name === "mailbox-password" && $("mb-self-email")) {
           $("mb-self-email").value = email;
+        }
+        if (email && name === "mailbox-auto-reply" && $("mb-ar-email")) {
+          $("mb-ar-email").value = email;
         }
       }
     } catch {
@@ -1406,6 +1415,7 @@ function renderMailboxes() {
                  <span class="badge-status-dot online"></span>Active
                </span>`
           }
+          ${m.auto_reply_enabled ? `<span class="badge badge-info" style="margin-left: 4px; font-size: 0.72rem; padding: 2px 6px;">Auto-Reply</span>` : ""}
         </td>
         <td>${formatDate(m.created_at)}</td>
         <td class="text-right">
@@ -1422,6 +1432,9 @@ function renderMailboxes() {
             </button>
             <button class="btn-action-icon" title="Test Mailbox IMAP / SMTP Password" onclick="openTestUserAuth('${m.id}', '${m.address}')">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+            </button>
+            <button class="btn-action-icon" title="Configure Auto-Reply (Out of Office)" onclick="openMailboxAutoReplyModal('${m.id}')">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 17 4 12 9 7"/><path d="M20 18v-2a4 4 0 0 0-4-4H4"/></svg>
             </button>
             <button class="btn-action-icon" title="Edit Mailbox / Password / Quota" onclick="openEditMailbox('${m.id}')">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
@@ -5084,6 +5097,194 @@ async function handleMailboxChangePasswordSubmit(event) {
   }
 }
 
+// ── Mailbox Auto-Reply (Self-Service & Admin) ──────────────────────────────────
+let mailboxAutoReplyAuth = null;
+
+function toDateTimeLocalInput(isoValue) {
+  if (!isoValue) return "";
+  const date = new Date(isoValue);
+  if (Number.isNaN(date.getTime())) return "";
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function fromDateTimeLocalInput(localValue) {
+  if (!localValue) return null;
+  const date = new Date(localValue);
+  if (Number.isNaN(date.getTime())) return null;
+  return date.toISOString();
+}
+
+function resetMailboxAutoReplySession() {
+  mailboxAutoReplyAuth = null;
+  $("mailbox-autoreply-lookup-form")?.classList.remove("hidden");
+  $("mailbox-autoreply-edit-form")?.classList.add("hidden");
+  $("mailbox-autoreply-error")?.classList.add("hidden");
+  $("mailbox-autoreply-success")?.classList.add("hidden");
+  if ($("mb-ar-password")) $("mb-ar-password").value = "";
+}
+
+async function handleMailboxAutoReplyLookup(event) {
+  event.preventDefault();
+  const btn = $("btn-mb-ar-lookup");
+  const errorDiv = $("mailbox-autoreply-error");
+  const errorText = $("mailbox-autoreply-error-text");
+  const successDiv = $("mailbox-autoreply-success");
+
+  errorDiv?.classList.add("hidden");
+  successDiv?.classList.add("hidden");
+
+  const email = $("mb-ar-email").value.trim().toLowerCase();
+  const password = $("mb-ar-password").value;
+  $("mb-ar-password").value = "";
+
+  btn.disabled = true;
+  btn.textContent = "Verifying...";
+
+  try {
+    const res = await request("/auth/mailbox/auto-reply/lookup", {
+      method: "POST",
+      body: JSON.stringify({ email, password })
+    });
+    mailboxAutoReplyAuth = { email, password };
+    $("mb-ar-signed-in-email").textContent = res.address || email;
+    $("mb-ar-enabled").checked = Boolean(res.autoReply?.enabled);
+    $("mb-ar-subject").value = res.autoReply?.subject || "Out of Office";
+    $("mb-ar-body").value = res.autoReply?.body || "";
+    $("mb-ar-start").value = toDateTimeLocalInput(res.autoReply?.startAt);
+    $("mb-ar-end").value = toDateTimeLocalInput(res.autoReply?.endAt);
+    $("mb-ar-interval").value = String(res.autoReply?.replyIntervalDays || 1);
+
+    $("mailbox-autoreply-lookup-form")?.classList.add("hidden");
+    $("mailbox-autoreply-edit-form")?.classList.remove("hidden");
+  } catch (err) {
+    if (errorText) errorText.textContent = err.message || "Failed to load auto-reply settings.";
+    errorDiv?.classList.remove("hidden");
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Continue to Auto-Reply Settings";
+  }
+}
+
+async function handleMailboxAutoReplySave(event) {
+  event.preventDefault();
+  if (!mailboxAutoReplyAuth) {
+    resetMailboxAutoReplySession();
+    return;
+  }
+
+  const btn = $("btn-mb-ar-save");
+  const errorDiv = $("mailbox-autoreply-error");
+  const errorText = $("mailbox-autoreply-error-text");
+  const successDiv = $("mailbox-autoreply-success");
+  const successText = $("mailbox-autoreply-success-text");
+
+  errorDiv?.classList.add("hidden");
+  successDiv?.classList.add("hidden");
+
+  const payload = {
+    email: mailboxAutoReplyAuth.email,
+    password: mailboxAutoReplyAuth.password,
+    enabled: $("mb-ar-enabled").checked,
+    subject: $("mb-ar-subject").value.trim() || "Out of Office",
+    body: $("mb-ar-body").value.trim(),
+    startAt: fromDateTimeLocalInput($("mb-ar-start").value),
+    endAt: fromDateTimeLocalInput($("mb-ar-end").value),
+    replyIntervalDays: Number($("mb-ar-interval").value || 1)
+  };
+
+  btn.disabled = true;
+  btn.textContent = "Saving...";
+
+  try {
+    const res = await request("/auth/mailbox/auto-reply", {
+      method: "PUT",
+      body: JSON.stringify(payload)
+    });
+    if (successText) {
+      successText.textContent = res.autoReply?.enabled
+        ? `Auto-reply is now enabled for ${res.address}.`
+        : `Auto-reply has been disabled for ${res.address}.`;
+    }
+    successDiv?.classList.remove("hidden");
+    showToast("Auto-Reply Saved", successText?.textContent || "Auto-reply updated.", "success");
+  } catch (err) {
+    if (errorText) errorText.textContent = err.message || "Failed to save auto-reply settings.";
+    errorDiv?.classList.remove("hidden");
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Save Auto-Reply";
+  }
+}
+
+async function openMailboxAutoReplyModal(mailboxId) {
+  try {
+    const data = await request(`/api/mailboxes/${mailboxId}/auto-reply`);
+    $("admin-ar-mailbox-id").value = String(mailboxId);
+    $("admin-ar-address").textContent = data.address || "—";
+    $("admin-ar-enabled").checked = Boolean(data.enabled);
+    $("admin-ar-subject").value = data.subject || "Out of Office";
+    $("admin-ar-body").value = data.body || "";
+    $("admin-ar-start").value = toDateTimeLocalInput(data.startAt);
+    $("admin-ar-end").value = toDateTimeLocalInput(data.endAt);
+    $("admin-ar-interval").value = String(data.replyIntervalDays || 1);
+    openModal("modal-mailbox-auto-reply");
+  } catch (err) {
+    showToast("Auto-Reply", err.message || "Failed to load auto-reply settings", "error");
+  }
+}
+
+async function saveMailboxAutoReplyModal(event) {
+  event.preventDefault();
+  const mailboxId = $("admin-ar-mailbox-id").value;
+  const btn = $("btn-admin-ar-save");
+  const payload = {
+    enabled: $("admin-ar-enabled").checked,
+    subject: $("admin-ar-subject").value.trim() || "Out of Office",
+    body: $("admin-ar-body").value.trim(),
+    startAt: fromDateTimeLocalInput($("admin-ar-start").value),
+    endAt: fromDateTimeLocalInput($("admin-ar-end").value),
+    replyIntervalDays: Number($("admin-ar-interval").value || 1)
+  };
+
+  btn.disabled = true;
+  btn.textContent = "Saving...";
+
+  try {
+    const res = await request(`/api/mailboxes/${mailboxId}/auto-reply`, {
+      method: "PUT",
+      body: JSON.stringify(payload)
+    });
+    closeModal("modal-mailbox-auto-reply");
+    showToast(
+      "Auto-Reply Saved",
+      res.enabled ? `Auto-reply enabled for ${res.address}.` : `Auto-reply disabled for ${res.address}.`,
+      "success"
+    );
+    await loadMailboxes();
+    renderMailboxes();
+  } catch (err) {
+    showToast("Save Failed", err.message || "Failed to save auto-reply", "error");
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Save Auto-Reply";
+  }
+}
+
+async function disableMailboxAutoReplyModal() {
+  const mailboxId = $("admin-ar-mailbox-id").value;
+  if (!mailboxId) return;
+  try {
+    await request(`/api/mailboxes/${mailboxId}/auto-reply`, { method: "DELETE" });
+    closeModal("modal-mailbox-auto-reply");
+    showToast("Auto-Reply Removed", "Auto-reply has been disabled and cleared.", "success");
+    await loadMailboxes();
+    renderMailboxes();
+  } catch (err) {
+    showToast("Remove Failed", err.message || "Failed to remove auto-reply", "error");
+  }
+}
+
 // Copy self-service password link for admin
 function copyPasswordChangeLink(address, btn) {
   const url = `${window.location.origin}/#mailbox-password${address ? `?email=${encodeURIComponent(address)}` : ""}`;
@@ -5975,6 +6176,8 @@ window.addEventListener("online", () => {
     state.adminUser = null;
     if (window.location.hash.startsWith("#mailbox-password") || window.location.hash.startsWith("#change-password")) {
       showView("mailbox-password");
+    } else if (window.location.hash.startsWith("#mailbox-auto-reply") || window.location.hash.startsWith("#auto-reply")) {
+      showView("mailbox-auto-reply");
     } else if (window.location.hash === "#forgot") {
       showView("forgot");
     } else {
@@ -5987,6 +6190,8 @@ window.addEventListener("hashchange", () => {
   if (!state.adminUser) {
     if (window.location.hash.startsWith("#mailbox-password") || window.location.hash.startsWith("#change-password")) {
       showView("mailbox-password");
+    } else if (window.location.hash.startsWith("#mailbox-auto-reply") || window.location.hash.startsWith("#auto-reply")) {
+      showView("mailbox-auto-reply");
     } else if (window.location.hash === "#forgot") {
       showView("forgot");
     } else if (window.location.hash === "#login" || !window.location.hash) {

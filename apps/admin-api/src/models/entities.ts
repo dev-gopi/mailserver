@@ -41,8 +41,22 @@ export interface MailboxEntity {
   maildir: string;
   quota_bytes: number | null;
   storage_used_bytes?: number;
+  auto_reply_enabled?: boolean;
   active: boolean;
   password_changed_at?: string | Date | null;
+  created_at: string | Date;
+  updated_at: string | Date;
+}
+
+export interface MailboxAutoReplyEntity {
+  id: number;
+  mailbox_id: number;
+  enabled: boolean;
+  subject: string;
+  body: string;
+  start_at: string | Date | null;
+  end_at: string | Date | null;
+  reply_interval_days: number;
   created_at: string | Date;
   updated_at: string | Date;
 }

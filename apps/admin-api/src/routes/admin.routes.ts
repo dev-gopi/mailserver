@@ -12,6 +12,7 @@ import {
   mailboxIdParamSchema,
   mailboxPasswordNotifyBodySchema,
   mailboxPasswordBulkNotifySchema,
+  autoReplyUpdateSchema,
   aliasCreateSchema,
   aliasPatchSchema,
   groupIdParamSchema,
@@ -168,6 +169,23 @@ adminRouter.post(
   requireRoles("admin"),
   validate({ body: mailboxTestAuthSchema }),
   mailboxController.testAuth
+);
+adminRouter.get(
+  "/mailboxes/:id/auto-reply",
+  validate({ params: mailboxIdParamSchema }),
+  mailboxController.getAutoReply
+);
+adminRouter.put(
+  "/mailboxes/:id/auto-reply",
+  requireRoles("admin"),
+  validate({ params: mailboxIdParamSchema, body: autoReplyUpdateSchema }),
+  mailboxController.updateAutoReply
+);
+adminRouter.delete(
+  "/mailboxes/:id/auto-reply",
+  requireRoles("admin"),
+  validate({ params: mailboxIdParamSchema }),
+  mailboxController.deleteAutoReply
 );
 
 // ── Aliases (virtual_aliases backed for routing display) ───────────────────────
