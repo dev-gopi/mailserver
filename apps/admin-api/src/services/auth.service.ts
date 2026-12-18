@@ -322,7 +322,8 @@ export class AuthService {
       id: admin.id,
       username: admin.username,
       role: admin.role,
-      mustChangePassword: admin.must_change_password
+      mustChangePassword: admin.must_change_password,
+      avatarData: admin.avatar_data || null
     };
 
     await auditService.log(req, "admin.login", "admin", admin.id, { authMethod });
@@ -335,7 +336,8 @@ export class AuthService {
       admin: {
         id: admin.id,
         username: admin.username,
-        role: admin.role
+        role: admin.role,
+        avatarData: admin.avatar_data || null
       }
     };
   }
@@ -643,6 +645,13 @@ export class AuthService {
 
   async getCurrentProfile(req: Request) {
     return { admin: req.admin };
+  }
+
+  async updateAvatar(req: Request, avatarData: string) {
+    const admin = await adminRepository.updateAvatar(req.admin!.id, avatarData);
+    if (!admin) throw new Error("Administrator account was not found.");
+    await auditService.log(req, "admin.profile.avatar.updated", "admin", req.admin!.id);
+    return { admin: { id: admin.id, username: admin.username, role: admin.role, avatarData: admin.avatar_data } };
   }
 }
 

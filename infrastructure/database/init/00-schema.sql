@@ -1,10 +1,12 @@
 CREATE EXTENSION IF NOT EXISTS citext;
 CREATE TABLE company_profile (id BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (id), name TEXT, legal_name TEXT, support_email CITEXT, address TEXT, timezone TEXT NOT NULL DEFAULT 'UTC', onboarding_completed BOOLEAN NOT NULL DEFAULT FALSE, created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now());
 INSERT INTO company_profile (id) VALUES (TRUE);
-CREATE TABLE admins (id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, username CITEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'admin' CHECK (role IN ('owner','admin','viewer')), active BOOLEAN NOT NULL DEFAULT TRUE, must_change_password BOOLEAN NOT NULL DEFAULT TRUE, password_changed_at TIMESTAMPTZ NOT NULL DEFAULT now(), last_login_at TIMESTAMPTZ, failed_login_count INTEGER NOT NULL DEFAULT 0 CHECK (failed_login_count >= 0), locked_until TIMESTAMPTZ, totp_secret TEXT, totp_enabled BOOLEAN NOT NULL DEFAULT FALSE, recovery_codes TEXT[] NOT NULL DEFAULT '{}', passkeys JSONB NOT NULL DEFAULT '[]'::jsonb, reset_token_hash TEXT, reset_token_expires_at TIMESTAMPTZ, created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now());
+CREATE TABLE admins (id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, username CITEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'admin' CHECK (role IN ('owner','admin','viewer')), active BOOLEAN NOT NULL DEFAULT TRUE, must_change_password BOOLEAN NOT NULL DEFAULT TRUE, password_changed_at TIMESTAMPTZ NOT NULL DEFAULT now(), last_login_at TIMESTAMPTZ, failed_login_count INTEGER NOT NULL DEFAULT 0 CHECK (failed_login_count >= 0), locked_until TIMESTAMPTZ, totp_secret TEXT, totp_enabled BOOLEAN NOT NULL DEFAULT FALSE, recovery_codes TEXT[] NOT NULL DEFAULT '{}', passkeys JSONB NOT NULL DEFAULT '[]'::jsonb, reset_token_hash TEXT, reset_token_expires_at TIMESTAMPTZ, avatar_data TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now());
 CREATE TABLE domains (id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, name CITEXT NOT NULL UNIQUE CHECK (name ~ '^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?$'), verification_token TEXT NOT NULL UNIQUE, active BOOLEAN NOT NULL DEFAULT TRUE, verified_at TIMESTAMPTZ, created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now());
 CREATE TABLE mailboxes (id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, domain_id BIGINT NOT NULL REFERENCES domains(id) ON DELETE RESTRICT, address CITEXT NOT NULL UNIQUE, display_name TEXT, password_hash TEXT NOT NULL, maildir TEXT NOT NULL UNIQUE, quota_bytes BIGINT CHECK (quota_bytes IS NULL OR quota_bytes > 0), active BOOLEAN NOT NULL DEFAULT TRUE, password_changed_at TIMESTAMPTZ, created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now());
 CREATE TABLE aliases (id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, domain_id BIGINT NOT NULL REFERENCES domains(id) ON DELETE RESTRICT, source CITEXT NOT NULL, destination CITEXT NOT NULL, active BOOLEAN NOT NULL DEFAULT TRUE, created_at TIMESTAMPTZ NOT NULL DEFAULT now(), UNIQUE (source, destination));
+CREATE TABLE mail_groups (id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, domain_id BIGINT NOT NULL REFERENCES domains(id) ON DELETE RESTRICT, address CITEXT NOT NULL UNIQUE, name TEXT, description TEXT, active BOOLEAN NOT NULL DEFAULT TRUE, created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now());
+CREATE TABLE mail_group_members (id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, group_id BIGINT NOT NULL REFERENCES mail_groups(id) ON DELETE CASCADE, member_address CITEXT NOT NULL, mailbox_id BIGINT REFERENCES mailboxes(id) ON DELETE CASCADE, created_at TIMESTAMPTZ NOT NULL DEFAULT now(), UNIQUE (group_id, member_address));
 CREATE TABLE admin_sessions (id UUID PRIMARY KEY, admin_id BIGINT NOT NULL REFERENCES admins(id) ON DELETE CASCADE, token_hash CHAR(64) NOT NULL UNIQUE, csrf_token_hash CHAR(64), expires_at TIMESTAMPTZ NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now(), last_seen_at TIMESTAMPTZ NOT NULL DEFAULT now(), revoked_at TIMESTAMPTZ, ip_address INET, user_agent TEXT);
 CREATE TABLE audit_log (id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, occurred_at TIMESTAMPTZ NOT NULL DEFAULT now(), admin_id BIGINT REFERENCES admins(id) ON DELETE SET NULL, action TEXT NOT NULL, entity_type TEXT NOT NULL, entity_id TEXT, ip_address INET, details JSONB NOT NULL DEFAULT '{}'::jsonb);
 CREATE OR REPLACE FUNCTION touch_updated_at() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN NEW.updated_at = now(); RETURN NEW; END; $$;
@@ -12,6 +14,7 @@ CREATE TRIGGER company_touch BEFORE UPDATE ON company_profile FOR EACH ROW EXECU
 CREATE TRIGGER admins_touch BEFORE UPDATE ON admins FOR EACH ROW EXECUTE FUNCTION touch_updated_at();
 CREATE TRIGGER domains_touch BEFORE UPDATE ON domains FOR EACH ROW EXECUTE FUNCTION touch_updated_at();
 CREATE TRIGGER mailboxes_touch BEFORE UPDATE ON mailboxes FOR EACH ROW EXECUTE FUNCTION touch_updated_at();
+CREATE TRIGGER mail_groups_touch BEFORE UPDATE ON mail_groups FOR EACH ROW EXECUTE FUNCTION touch_updated_at();
 CREATE VIEW virtual_domains AS SELECT id, name FROM domains WHERE active AND verified_at IS NOT NULL;
 CREATE VIEW virtual_users AS
 SELECT m.id, m.domain_id, m.address AS email, m.password_hash AS password, m.maildir, m.active, m.quota_bytes
@@ -22,7 +25,17 @@ CREATE VIEW virtual_aliases AS
 SELECT a.id, a.domain_id, a.source, a.destination
 FROM aliases a
 JOIN domains d ON d.id = a.domain_id
-WHERE a.active AND d.active AND d.verified_at IS NOT NULL;
+WHERE a.active AND d.active AND d.verified_at IS NOT NULL
+UNION ALL
+SELECT NULL::bigint AS id, g.domain_id, g.address AS source, gm.member_address AS destination
+FROM mail_groups g
+JOIN mail_group_members gm ON gm.group_id = g.id
+JOIN domains d ON d.id = g.domain_id
+LEFT JOIN mailboxes m ON m.id = gm.mailbox_id
+WHERE g.active
+  AND d.active
+  AND d.verified_at IS NOT NULL
+  AND (gm.mailbox_id IS NULL OR m.active);
 
 CREATE TABLE IF NOT EXISTS mail_dns_settings (
   id BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (id),
@@ -197,4 +210,20 @@ CREATE TABLE IF NOT EXISTS event_retention_settings (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 INSERT INTO event_retention_settings (id) VALUES (TRUE) ON CONFLICT (id) DO NOTHING;
+
+CREATE TABLE IF NOT EXISTS mailbox_auto_replies (
+  id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  mailbox_id BIGINT NOT NULL UNIQUE REFERENCES mailboxes(id) ON DELETE CASCADE,
+  enabled BOOLEAN NOT NULL DEFAULT FALSE,
+  subject TEXT NOT NULL DEFAULT 'Out of Office',
+  body TEXT NOT NULL DEFAULT '',
+  start_at TIMESTAMPTZ,
+  end_at TIMESTAMPTZ,
+  reply_interval_days INTEGER NOT NULL DEFAULT 1 CHECK (reply_interval_days BETWEEN 1 AND 365),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CHECK (end_at IS NULL OR start_at IS NULL OR end_at > start_at)
+);
+DROP TRIGGER IF EXISTS mailbox_auto_replies_touch ON mailbox_auto_replies;
+CREATE TRIGGER mailbox_auto_replies_touch BEFORE UPDATE ON mailbox_auto_replies FOR EACH ROW EXECUTE FUNCTION touch_updated_at();
 

@@ -5,7 +5,10 @@ import { validate } from "../validation/validate";
 import {
   loginSchema,
   changePasswordSchema,
+  profileAvatarSchema,
   mailboxChangePasswordSchema,
+  mailboxSelfAutoReplyLookupSchema,
+  mailboxSelfAutoReplyUpdateSchema,
   mfaVerifySchema,
   resetPasswordSchema,
   totpEnableSchema,
@@ -28,6 +31,14 @@ authRouter.post(
   rejectCrossSiteRequest,
   validate({ body: loginSchema }),
   authController.login.bind(authController)
+);
+
+authRouter.patch(
+  "/profile/avatar",
+  requireAdmin,
+  requireCsrf,
+  validate({ body: profileAvatarSchema }),
+  authController.updateAvatar.bind(authController)
 );
 
 authRouter.post(
@@ -62,6 +73,20 @@ authRouter.post(
   rejectCrossSiteRequest,
   validate({ body: mailboxChangePasswordSchema }),
   authController.changeMailboxPassword.bind(authController)
+);
+
+authRouter.post(
+  "/mailbox/auto-reply/lookup",
+  rejectCrossSiteRequest,
+  validate({ body: mailboxSelfAutoReplyLookupSchema }),
+  authController.lookupMailboxAutoReply.bind(authController)
+);
+
+authRouter.put(
+  "/mailbox/auto-reply",
+  rejectCrossSiteRequest,
+  validate({ body: mailboxSelfAutoReplyUpdateSchema }),
+  authController.updateMailboxAutoReply.bind(authController)
 );
 
 // Protected auth & security endpoints

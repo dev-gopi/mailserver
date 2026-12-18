@@ -23,9 +23,9 @@ export async function requireAdmin(req: Request, res: Response, next: NextFuncti
 
   const result = await db.query<{
     id: number; username: string; role: "owner" | "admin" | "viewer";
-    must_change_password: boolean; last_seen_at: Date | string; csrf_token_hash: string | null;
+    must_change_password: boolean; avatar_data: string | null; last_seen_at: Date | string; csrf_token_hash: string | null;
   }>(
-    `SELECT a.id, a.username, a.role, a.must_change_password, s.last_seen_at, s.csrf_token_hash
+    `SELECT a.id, a.username, a.role, a.must_change_password, a.avatar_data, s.last_seen_at, s.csrf_token_hash
      FROM admin_sessions s JOIN admins a ON a.id = s.admin_id
      WHERE s.token_hash = $1
        AND s.revoked_at IS NULL
@@ -47,7 +47,7 @@ export async function requireAdmin(req: Request, res: Response, next: NextFuncti
     }
   }
 
-  req.admin = { id: admin.id, username: admin.username, role: admin.role, mustChangePassword: admin.must_change_password };
+  req.admin = { id: admin.id, username: admin.username, role: admin.role, mustChangePassword: admin.must_change_password, avatarData: admin.avatar_data };
   req.adminSessionToken = token;
   req.adminSessionAuthSource = authSource;
   req.adminSessionCsrfHash = admin.csrf_token_hash ?? undefined;

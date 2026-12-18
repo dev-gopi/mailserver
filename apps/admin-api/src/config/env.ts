@@ -72,6 +72,10 @@ export const env = {
     smtpAlternativePort: Number(process.env.SMTPS_PORT ?? 465)
   },
   services: {
+    // Docker control is opt-in. Keep it disabled unless an owner explicitly
+    // enables service restarts for this deployment.
+    serviceRestartEnabled: (process.env.SERVICE_RESTART_ENABLED ?? "false").toLowerCase() === "true",
+    dockerSocketPath: process.env.DOCKER_SOCKET_PATH ?? "/var/run/docker.sock",
     postfixHost: process.env.POSTFIX_HOST ?? "",
     postfixPort: Number(process.env.POSTFIX_PORT ?? 25),
     postfixBridgeHost: process.env.POSTFIX_BRIDGE_HOST ?? process.env.POSTFIX_HOST ?? "",

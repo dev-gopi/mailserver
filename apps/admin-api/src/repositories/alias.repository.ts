@@ -51,17 +51,17 @@ export class AliasRepository {
   async findAllActive(): Promise<AliasEntity[]> {
     const res = await db.query<AliasEntity>(`
       SELECT
-        va.id,
-        va.domain_id,
+        a.id,
+        a.domain_id,
         d.name   AS domain_name,
-        va.source,
-        va.destination,
+        a.source,
+        a.destination,
         TRUE     AS active,
         a.created_at
-      FROM   virtual_aliases va
-      JOIN   aliases a ON a.id = va.id
-      JOIN   domains d ON d.id = va.domain_id
-      ORDER  BY va.source ASC
+      FROM   aliases a
+      JOIN   domains d ON d.id = a.domain_id
+      WHERE  a.active AND d.active AND d.verified_at IS NOT NULL
+      ORDER  BY a.source ASC
     `);
     return res.rows;
   }
@@ -86,6 +86,14 @@ export class AliasRepository {
 
   // ── Writes always target the base table ────────────────────────────────────
 
+  async exists(source: string, destination: string): Promise<boolean> {
+    const res = await db.query<{ id: number }>(
+      "SELECT id FROM aliases WHERE source = $1 AND destination = $2 LIMIT 1",
+      [source.toLowerCase(), destination.toLowerCase()]
+    );
+    return res.rows.length > 0;
+  }
+
   async create(domainId: number, source: string, destination: string): Promise<AliasEntity> {
     const res = await db.query<AliasEntity>(
       `INSERT INTO aliases (domain_id, source, destination)
@@ -109,7 +117,7 @@ export class AliasRepository {
 
   async delete(id: number): Promise<AliasEntity | null> {
     const res = await db.query<AliasEntity>(
-      "DELETE FROM aliases WHERE id = $1 RETURNING id, source",
+      "DELETE FROM aliases WHERE id = $1 RETURNING id, domain_id, source, destination",
       [id]
     );
     return res.rows[0] || null;
@@ -120,7 +128,12 @@ export class AliasRepository {
   async countStats(): Promise<{ total: number; active: number }> {
     const [baseRes, vaRes] = await Promise.all([
       db.query<{ total: number }>("SELECT count(*)::int AS total FROM aliases"),
-      db.query<{ active: number }>("SELECT count(*)::int AS active FROM virtual_aliases")
+      db.query<{ active: number }>(
+        `SELECT count(*)::int AS active
+         FROM aliases a
+         JOIN domains d ON d.id = a.domain_id
+         WHERE a.active AND d.active AND d.verified_at IS NOT NULL`
+      )
     ]);
     return {
       total: baseRes.rows[0].total,

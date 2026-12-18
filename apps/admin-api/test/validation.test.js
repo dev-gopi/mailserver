@@ -1,6 +1,21 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { loginSchema, changePasswordSchema, clientConfigQuerySchema, mailboxChangePasswordSchema, mailDnsSettingsUpdateSchema } = require("../dist/validation/schemas");
+const {
+  loginSchema,
+  changePasswordSchema,
+  clientConfigQuerySchema,
+  mailboxChangePasswordSchema,
+  mailboxIdParamSchema,
+  mailboxPasswordNotifyBodySchema,
+  mailboxPasswordBulkNotifySchema,
+  groupIdParamSchema,
+  groupCreateSchema,
+  groupUpdateSchema,
+  mailDnsSettingsUpdateSchema,
+  quarantineBulkSchema,
+  quarantineBulkNotifySchema,
+  quarantineNotifyBodySchema
+} = require("../dist/validation/schemas");
 const { validate } = require("../dist/validation/validate");
 
 test("login validation rejects empty credentials", () => {
@@ -70,4 +85,65 @@ test("mailDnsSettingsUpdateSchema validates dynamic DNS settings", () => {
     dmarcPolicy: "quarantine",
     rblProviders: [{ name: "Spamhaus", host: "zen.spamhaus.org" }]
   }));
+});
+
+test("quarantineBulkSchema and notification schemas validate queue IDs and bounds", () => {
+  assert.throws(() => quarantineBulkSchema.parse({ queueIds: [] }));
+  assert.throws(() => quarantineBulkSchema.parse({ queueIds: ["bad!id"] }));
+  assert.throws(() => quarantineBulkSchema.parse({ queueIds: Array.from({ length: 101 }, (_, i) => `QID00${i}`) }));
+  assert.doesNotThrow(() => quarantineBulkSchema.parse({ queueIds: ["4F1A2B3C4D", "9E8D7C6B5A"] }));
+
+  assert.doesNotThrow(() => quarantineNotifyBodySchema.parse(undefined));
+  assert.doesNotThrow(() => quarantineNotifyBodySchema.parse({ customMessage: "Please review your outbound mail." }));
+  assert.throws(() => quarantineNotifyBodySchema.parse({ customMessage: "x".repeat(2001) }));
+
+  assert.doesNotThrow(() => quarantineBulkNotifySchema.parse({
+    queueIds: ["4F1A2B3C4D"],
+    customMessage: "Security team notice"
+  }));
+});
+
+test("mailbox default-password notification schemas validate IDs, URLs, and bounds", () => {
+  assert.deepEqual(mailboxIdParamSchema.parse({ id: "42" }), { id: 42 });
+  assert.throws(() => mailboxIdParamSchema.parse({ id: "0" }));
+  assert.throws(() => mailboxIdParamSchema.parse({ id: "abc" }));
+
+  assert.doesNotThrow(() => mailboxPasswordNotifyBodySchema.parse(undefined));
+  assert.doesNotThrow(() => mailboxPasswordNotifyBodySchema.parse({
+    customMessage: "Please update your password by Friday.",
+    changePasswordUrl: "https://mail.example.com/#mailbox-password"
+  }));
+  assert.throws(() => mailboxPasswordNotifyBodySchema.parse({
+    changePasswordUrl: "javascript:alert(1)"
+  }));
+  assert.throws(() => mailboxPasswordNotifyBodySchema.parse({
+    customMessage: "a".repeat(2001)
+  }));
+
+  assert.doesNotThrow(() => mailboxPasswordBulkNotifySchema.parse(undefined));
+  assert.doesNotThrow(() => mailboxPasswordBulkNotifySchema.parse({ mailboxIds: [1, 2, 3] }));
+  assert.throws(() => mailboxPasswordBulkNotifySchema.parse({ mailboxIds: [] }));
+  assert.throws(() => mailboxPasswordBulkNotifySchema.parse({
+    mailboxIds: Array.from({ length: 201 }, (_, i) => i + 1)
+  }));
+});
+
+test("group schemas validate group creation, updates, and member bounds", () => {
+  assert.deepEqual(groupIdParamSchema.parse({ id: "7" }), { id: 7 });
+  assert.throws(() => groupIdParamSchema.parse({ id: "0" }));
+
+  assert.doesNotThrow(() => groupCreateSchema.parse({
+    address: "all@example.com",
+    name: "All Staff",
+    members: ["alice@example.com", "bob@example.com"]
+  }));
+  assert.throws(() => groupCreateSchema.parse({ address: "not-an-email" }));
+  assert.throws(() => groupCreateSchema.parse({
+    address: "all@example.com",
+    members: ["bad-member"]
+  }));
+
+  assert.doesNotThrow(() => groupUpdateSchema.parse({ active: false }));
+  assert.doesNotThrow(() => groupUpdateSchema.parse({ members: ["alice@example.com"] }));
+  assert.throws(() => groupUpdateSchema.parse({}));
 });

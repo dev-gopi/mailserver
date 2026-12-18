@@ -7,6 +7,12 @@ import { domainRepository } from "../repositories/domain.repository";
 import { mailDnsSettingsRepository } from "../repositories/mail-dns-settings.repository";
 import { auditService } from "./audit";
 import { env } from "../config/env";
+import {
+  formatSmtpEmail,
+  isDeliverableEmail,
+  resolveSmtpNotificationContext,
+  sendSmtpEmailWithRetryFallback
+} from "../utils/smtp-mailer";
 
 export class MailboxService {
   private escapeXml(value: string) {
@@ -313,9 +319,10 @@ export class MailboxService {
       }
     }
 
-    const mailHost = domain.toLowerCase() === settings.mail_domain.toLowerCase()
-      ? settings.mail_hostname
-      : `mail.${domain}`;
+    // Client-facing settings must always use the selected mailbox domain's
+    // public host. The server-level hostname may be an internal bootstrap
+    // value and must never be shown to an email client.
+    const mailHost = `mail.${domain}`;
 
     const xmlDomain = this.escapeXml(domain);
     const xmlEmail = this.escapeXml(email);
@@ -383,6 +390,175 @@ export class MailboxService {
 
   async getMailboxStats() {
     return mailboxRepository.countStats();
+  }
+
+  private buildPasswordChangeLink(
+    address: string,
+    mailHostname: string,
+    changePasswordUrl?: string
+  ): string {
+    const encodedEmail = encodeURIComponent(address);
+    if (changePasswordUrl) {
+      const base = changePasswordUrl.replace(/#.*$/, "").replace(/\/+$/, "");
+      return `${base}/#mailbox-password?email=${encodedEmail}`;
+    }
+    return `https://${mailHostname}/#mailbox-password?email=${encodedEmail}`;
+  }
+
+  private assertEligibleForDefaultPasswordReminder(mailbox: {
+    address: string;
+    active: boolean;
+    password_changed_at?: string | Date | null;
+  }) {
+    if (!mailbox.active) {
+      const error = new Error(`Mailbox "${mailbox.address}" is suspended and cannot be notified`) as Error & { statusCode?: number };
+      error.statusCode = 422;
+      throw error;
+    }
+    if (mailbox.password_changed_at) {
+      const error = new Error(`Mailbox "${mailbox.address}" has already changed its initial password`) as Error & { statusCode?: number };
+      error.statusCode = 422;
+      throw error;
+    }
+    if (!isDeliverableEmail(mailbox.address)) {
+      const error = new Error(`Mailbox address "${mailbox.address}" is not deliverable`) as Error & { statusCode?: number };
+      error.statusCode = 422;
+      throw error;
+    }
+  }
+
+  private async deliverDefaultPasswordReminder(
+    mailbox: {
+      id: number;
+      address: string;
+      display_name?: string | null;
+      active: boolean;
+      password_changed_at?: string | Date | null;
+    },
+    ctx: { sender: string; domain: string; mailHostname: string },
+    options?: { customMessage?: string; changePasswordUrl?: string }
+  ) {
+    this.assertEligibleForDefaultPasswordReminder(mailbox);
+
+    const changeLink = this.buildPasswordChangeLink(
+      mailbox.address,
+      ctx.mailHostname,
+      options?.changePasswordUrl
+    );
+    const greetingName = mailbox.display_name?.trim() || mailbox.address;
+    const messageId = `<default-password-reminder-${mailbox.id}-${Date.now()}@${ctx.domain}>`;
+    const subject = "Action Required: Please change your initial email password";
+    const bodyLines = [
+      `Hello ${greetingName},`,
+      "",
+      "This is a security reminder from your mail administrator.",
+      "",
+      `Your mailbox (${mailbox.address}) is still using the initial/default password assigned when your account was created.`,
+      "For the security of your account and organization, please change your password immediately.",
+      "",
+      "How to change your password:",
+      `  1. Open the self-service password change page: ${changeLink}`,
+      `  2. Enter your email address (${mailbox.address}) and your current (initial) password.`,
+      "  3. Choose a strong new password (at least 12 characters) and save.",
+      ...(options?.customMessage?.trim()
+        ? ["", "Additional administrator note:", options.customMessage.trim()]
+        : []),
+      "",
+      "If you have already changed your password or need assistance signing in, please contact your mail administrator."
+    ];
+
+    const rawMessage = formatSmtpEmail(ctx.sender, mailbox.address, subject, bodyLines.join("\n"), messageId);
+    const delivery = await sendSmtpEmailWithRetryFallback(ctx.sender, mailbox.address, rawMessage, ctx.mailHostname);
+    return {
+      mailboxId: mailbox.id,
+      recipient: mailbox.address,
+      messageId,
+      deliveryStatus: delivery.status,
+      queueResponse: delivery.queueResponse ?? `Queued for automatic retry (${delivery.jobId})`,
+      sentAt: new Date().toISOString()
+    };
+  }
+
+  async notifyDefaultPasswordUser(
+    req: Request,
+    id: number,
+    options?: { customMessage?: string; changePasswordUrl?: string }
+  ) {
+    const mailbox = await mailboxRepository.findById(id);
+    if (!mailbox) {
+      const error = new Error("Mailbox not found") as Error & { statusCode?: number };
+      error.statusCode = 404;
+      throw error;
+    }
+
+    this.assertEligibleForDefaultPasswordReminder(mailbox);
+    const ctx = await resolveSmtpNotificationContext("security");
+    const delivery = await this.deliverDefaultPasswordReminder(mailbox, ctx, options);
+    const result = { success: true, ...delivery };
+    await auditService.log(req, "mailbox.notify_default_password", "mailbox", mailbox.id, result);
+    return result;
+  }
+
+  async notifyDefaultPasswordUsersBulk(
+    req: Request,
+    options?: { mailboxIds?: number[]; customMessage?: string; changePasswordUrl?: string }
+  ) {
+    const allMailboxes = await mailboxRepository.findAll();
+    const idFilter = options?.mailboxIds ? new Set(options.mailboxIds) : null;
+
+    const targets = allMailboxes.filter((m) => {
+      if (idFilter && !idFilter.has(m.id)) return false;
+      if (idFilter) return true;
+      return m.active && !m.password_changed_at;
+    });
+
+    if (targets.length === 0) {
+      return {
+        success: true,
+        total: 0,
+        succeeded: 0,
+        failed: 0,
+        results: [] as Array<{ mailboxId: number; address: string; status: "succeeded" | "failed"; message: string }>
+      };
+    }
+
+    const ctx = await resolveSmtpNotificationContext("security");
+    const results: Array<{ mailboxId: number; address: string; status: "succeeded" | "failed"; message: string }> = [];
+
+    for (const mailbox of targets) {
+      try {
+        const delivery = await this.deliverDefaultPasswordReminder(mailbox, ctx, options);
+        results.push({
+          mailboxId: mailbox.id,
+          address: mailbox.address,
+          status: "succeeded",
+          message: `Notification queued (${delivery.messageId})`
+        });
+      } catch (err: any) {
+        results.push({
+          mailboxId: mailbox.id,
+          address: mailbox.address,
+          status: "failed",
+          message: err?.message || "Failed to send notification"
+        });
+      }
+    }
+
+    const succeeded = results.filter((r) => r.status === "succeeded").length;
+    const failed = results.length - succeeded;
+    const summary = {
+      success: failed === 0,
+      total: results.length,
+      succeeded,
+      failed,
+      results
+    };
+    await auditService.log(req, "mailbox.notify_default_password_bulk", "mailbox", "bulk", {
+      total: results.length,
+      succeeded,
+      failed
+    });
+    return summary;
   }
 }
 

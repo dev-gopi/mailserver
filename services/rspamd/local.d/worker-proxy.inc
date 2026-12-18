@@ -1,4 +1,4 @@
-bind_socket = "172.30.0.2:11332";
+bind_socket = "0.0.0.0:11332";
 milter = yes;
 # Ask Postfix to HOLD messages rejected by the Rspamd milter. This preserves
 # high-confidence spam/malware evidence for audited administrator review.
